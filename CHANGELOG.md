@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.0
+
+- Deine TeamSpeak-Identität lässt sich übernehmen: Nachhall findet die Identitäten aus TeamSpeak 6 und
+  TeamSpeak 3 von selbst (Einstellungen → Identität) und schlägt beim Start einmal vor, die
+  Standard-Identität zu nutzen. Deine Server erkennen dich dann wie gewohnt, mit Servergruppen und Rechten
+- Alternativ lässt sich ein Identitäts-Export aus TeamSpeak einfügen
+- Die bisherige Nachhall-Identität wird beim Wechsel als Sicherung aufgehoben
+
 ## 0.2.1
 
 - Die Update-Hinweise zeigen umbrochene Changelog-Einträge wieder als einen Punkt

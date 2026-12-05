@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use nachhall_core::audio::capture::{Capture, CaptureMsg};
+use nachhall_core::teamspeak;
 use nachhall_core::{
 	AudioSettings, ChatTarget, Command, ConnState, ConnectConfig, DeviceList, Session, TransmitMode,
 	UiEvent,
@@ -385,6 +386,66 @@ fn set_bookmark_password(id: String, password: Option<String>) -> Result<(), Str
 	}
 }
 
+/// The identity Nachhall connects with, as far as others can see it.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct IdentityInfo {
+	uid: String,
+	level: u8,
+	/// The nickname that came with an imported identity, if any.
+	nickname: Option<String>,
+}
+
+#[tauri::command]
+async fn current_identity(app: AppHandle) -> Result<IdentityInfo, String> {
+	tauri::async_runtime::spawn_blocking(move || {
+		let path = app.state::<AppState>().dir.join("identity.json");
+		let id = nachhall_core::identity::load_or_create(&path).map_err(|e| e.to_string())?;
+		Ok(IdentityInfo { uid: teamspeak::uid(&id), level: id.level(), nickname: None })
+	})
+	.await
+	.map_err(|e| e.to_string())?
+}
+
+/// The identities of an installed TeamSpeak client. Keys stay in the backend.
+#[tauri::command]
+async fn teamspeak_identities() -> Vec<teamspeak::FoundIdentity> {
+	tauri::async_runtime::spawn_blocking(teamspeak::find_installed).await.unwrap_or_default()
+}
+
+/// Makes a TeamSpeak identity Nachhall's own: one found by its UID, or one
+/// the user pasted. The previous identity is kept as a backup file.
+#[tauri::command]
+async fn import_identity(app: AppHandle, uid: Option<String>, text: Option<String>) -> Result<IdentityInfo, String> {
+	tauri::async_runtime::spawn_blocking(move || {
+		let found = match (uid, text) {
+			(_, Some(text)) if !text.trim().is_empty() => teamspeak::from_text(&text)?,
+			(Some(uid), _) => teamspeak::find_installed()
+				.into_iter()
+				.find(|f| f.uid == uid)
+				.ok_or("Diese Identität wurde in TeamSpeak nicht mehr gefunden.")?,
+			_ => return Err("Keine Identität angegeben.".into()),
+		};
+		let id = found.identity()?;
+		let state = app.state::<AppState>();
+		let path = state.dir.join("identity.json");
+		let previous = std::fs::read_to_string(&path).ok().and_then(|s| serde_json::from_str::<tsclientlib::Identity>(&s).ok());
+		if let Some(previous) = previous.filter(|p| teamspeak::uid(p) != found.uid) {
+			let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+			nachhall_core::identity::save(&state.dir.join(format!("identity.backup-{stamp}.json")), &previous)
+				.map_err(|e| format!("Die bisherige Identität konnte nicht gesichert werden: {e}"))?;
+		}
+		nachhall_core::identity::save(&path, &id).map_err(|e| format!("Speichern fehlgeschlagen: {e}"))?;
+		Ok(IdentityInfo {
+			uid: found.uid.clone(),
+			level: id.level(),
+			nickname: Some(found.nickname.clone()).filter(|n| !n.is_empty()),
+		})
+	})
+	.await
+	.map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 fn update_status(app: AppHandle) -> updater::UpdateStatus { updater::status(&app) }
 
@@ -498,6 +559,9 @@ fn main() {
 			open_link,
 			bookmark_password,
 			set_bookmark_password,
+			current_identity,
+			teamspeak_identities,
+			import_identity,
 			update_status,
 			check_update,
 			install_update,

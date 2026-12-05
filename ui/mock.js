@@ -64,6 +64,7 @@ export function createMock() {
   let soundMuted = false;
   let micTest = null;
   const passwords = new Map();
+  let identity = { uid: "nAchHaLL0wn1dEnt1ty00000000=", level: 8 };
 
   const emit = (event) => listener({ session, event });
   const later = (ms, fn) => timers.push(setTimeout(fn, ms));
@@ -141,7 +142,7 @@ export function createMock() {
   };
 
   const commands = {
-    platform: () => ({ os: "browser", customFrame: true, version: "0.2.0", hookHotkeys: false }),
+    platform: () => ({ os: "browser", customFrame: true, version: "0.3.0", hookHotkeys: false }),
     load_config: () => structuredClone(config),
     save_config: ({ config: next }) => { config = structuredClone(next); return null; },
     preview_audio: ({ audio }) => { config.audio = { ...config.audio, ...audio }; },
@@ -188,7 +189,7 @@ export function createMock() {
     update_status: () => ({ state: "idle" }),
     // Plays through a fake update so the update card can be worked on in the browser.
     check_update: () => {
-      const v = "0.2.0";
+      const v = "0.3.0";
       updateListener({ state: "checking" });
       later(700, () => updateListener({ state: "downloading", version: v, percent: 40 }));
       later(1400, () => updateListener({ state: "ready", version: v, notes: "- Avatare im Channel-Baum\n- Push-to-Talk mit Maustasten" }));
@@ -207,6 +208,16 @@ export function createMock() {
     },
     stop_mic_test: () => clearInterval(micTest),
     open_link: ({ url }) => { window.open(url, "_blank", "noopener"); },
+    current_identity: () => ({ ...identity }),
+    teamspeak_identities: () => new Promise((resolve) => later(600, () => resolve([
+      { source: "TeamSpeak 6", name: "Default", nickname: "Aron", uid: "i1vpjAAQx+41H87w/7V9uguyJzM=", level: 8, isDefault: true },
+      { source: "TeamSpeak 6", name: "Zweitkonto", nickname: "Aron2", uid: "99Fow7/LefQmcOM0G2ts8U/4T/Y=", level: 12, isDefault: false },
+    ]))),
+    import_identity: ({ uid, text }) => {
+      if (text && !/\d+V/.test(text)) throw "Das sieht nicht nach einer TeamSpeak-Identität aus.";
+      identity = { uid: uid ?? "Eingefuegt0000000000000000000=", level: 8 };
+      return { ...identity, nickname: uid ? "Aron" : null };
+    },
     bookmark_password: ({ id }) => passwords.get(id) ?? (id === "a" ? "geheim" : null),
     set_bookmark_password: ({ id, password }) => { if (password) passwords.set(id, password); else passwords.delete(id); },
   };

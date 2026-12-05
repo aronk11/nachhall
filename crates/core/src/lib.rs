@@ -8,6 +8,7 @@ pub mod audio;
 pub mod identity;
 pub mod model;
 pub mod session;
+pub mod teamspeak;
 
 pub mod tree;
 

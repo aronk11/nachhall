@@ -43,6 +43,9 @@ const state = {
   target: null,
   /** Messages that arrived in the open conversation while the window was in the background. */
   unseen: 0,
+  /** Nachhall's own identity ({ uid, level }) and the ones found in TeamSpeak. */
+  identity: null,
+  tsIdentities: null,
   /** Set when the user chose to leave, so the disconnect is not shown as an error. */
   leaving: false,
   connectError: null,
@@ -219,6 +222,7 @@ function renderConnect() {
     </form>
     <section class="bookmarks">
       <div class="rings" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+      ${identityHint()}
       <div class="bm-title"><h2>Lesezeichen</h2>${bookmarks.length ? `<button type="button" class="btn small" data-action="bookmark-new">${icon("plus")} Neu</button>` : ""}</div>
       ${bookmarks.length
         ? `<div class="bm-grid">${bookmarks.map(bookmarkCard).join("")}</div>`
@@ -1243,11 +1247,64 @@ async function openSettings(page = "audio") {
     <div class="about">${versionLine() || "Nachhall"}</div>`;
   };
 
-  const pages = [["audio", "Audio", "sliders"], ["hotkeys", "Tastenkürzel", "keyboard"], ["general", "Allgemein", "settings"]];
+  /** While an identity is being taken over, its buttons wait. */
+  let importing = false;
+  const identityCard = (f) => {
+    const current = f.uid === state.identity?.uid;
+    const title = [f.nickname, f.name && f.name !== f.nickname ? f.name : ""].filter(Boolean).join(" · ") || "Ohne Namen";
+    return `
+      <div class="id-card${current ? " current" : ""}">
+        ${avatar(f.nickname || f.name || "?")}
+        <div class="id-main">
+          <b>${esc(title)}</b>
+          <code title="Eindeutige ID (UID)">${esc(f.uid)}</code>
+          <span class="id-tags"><i>${esc(f.source)}</i>${f.isDefault ? "<i>Standard in TeamSpeak</i>" : ""}<i>Stufe ${f.level}</i></span>
+        </div>
+        ${current
+          ? `<span class="id-in-use">${icon("mark")} In Nachhall aktiv</span>`
+          : `<button class="btn small primary" data-action="identity-use" data-uid="${esc(f.uid)}" ${importing ? "disabled" : ""}>Übernehmen</button>`}
+      </div>`;
+  };
+  const identityPage = () => {
+    const found = state.tsIdentities;
+    return `
+    <div class="section">In Nachhall</div>
+    <p class="page-text">Server erkennen dich an deiner Identität, nicht am Nickname. Nutzt Nachhall dieselbe wie TeamSpeak, behältst du deine Servergruppen und Rechte – für den Server bist du derselbe.</p>
+    ${state.identity ? `
+      <div class="id-card mine">
+        ${icon("id", "id-icon")}
+        <div class="id-main"><b>Aktuelle Identität</b><code>${esc(state.identity.uid)}</code><span class="id-tags"><i>Stufe ${state.identity.level}</i></span></div>
+      </div>` : `<p class="page-text">Wird geladen …</p>`}
+    <div class="section">Aus TeamSpeak übernehmen</div>
+    ${found === null ? `<p class="page-text"><span class="spinner inline"></span> Suche nach TeamSpeak …</p>`
+      : found.length ? found.map(identityCard).join("")
+      : `<p class="page-text">Auf diesem PC wurde kein TeamSpeak mit Identitäten gefunden. Du kannst sie unten aus einem Export einfügen.</p>`}
+    <div class="section">Oder aus einem Export</div>
+    <p class="page-text">In TeamSpeak unter Identitäten „Exportieren“ wählen und den Inhalt der Datei (oder die Zeile mit „…V…“) hier einfügen.</p>
+    <textarea class="input area" data-id-text rows="3" spellcheck="false" autocomplete="off" placeholder='identity="123V…"'></textarea>
+    <div class="row-end"><button class="btn small" data-action="identity-paste" ${importing ? "disabled" : ""}>Einfügen und übernehmen</button></div>
+    <p class="hint">${icon("lock")} Die bisherige Nachhall-Identität wird vorher als Sicherung abgelegt. Der Schlüssel verlässt deinen PC nicht.</p>`;
+  };
+  const loadIdentities = async () => {
+    const [current, found] = await Promise.all([call("current_identity"), call("teamspeak_identities")]);
+    if (current) state.identity = current;
+    state.tsIdentities = found ?? [];
+    if (page === "identity") render();
+  };
+  const useIdentity = async (args) => {
+    importing = true;
+    render();
+    const result = await importIdentity(args);
+    importing = false;
+    if (result) draft.nickname = state.config.nickname;
+    render();
+  };
+
+  const pages = [["audio", "Audio", "sliders"], ["hotkeys", "Tastenkürzel", "keyboard"], ["identity", "Identität", "id"], ["general", "Allgemein", "settings"]];
   let shownPage = null;
   const render = () => {
     const tabs = pages.map(([id, label, ic]) => `<button role="tab" aria-selected="${page === id}" class="${page === id ? "active" : ""}" data-page="${id}">${icon(ic)} ${label}</button>`).join("");
-    const body = page === "audio" ? audioPage() : page === "hotkeys" ? hotkeyPage() : generalPage();
+    const body = page === "audio" ? audioPage() : page === "hotkeys" ? hotkeyPage() : page === "identity" ? identityPage() : generalPage();
     const modal = $("modal-root").querySelector(".modal.settings");
     if (!modal) {
       $("modal-root").innerHTML = `
@@ -1379,6 +1436,11 @@ async function openSettings(page = "audio") {
       setBinding(draft, target.closest("[data-hk]").dataset.hk, null);
       render();
       commit();
+    } else if (action === "identity-use" && !importing) {
+      useIdentity({ uid: target.closest("[data-uid]").dataset.uid });
+    } else if (action === "identity-paste" && !importing) {
+      const text = $("modal-root").querySelector("[data-id-text]")?.value ?? "";
+      if (text.trim()) useIdentity({ text });
     }
   };
   const readRange = (el) => {
@@ -1425,6 +1487,47 @@ async function openSettings(page = "audio") {
     backend.invoke("preview_audio", { audio: state.config.audio }).catch(() => {});
   };
   render();
+  loadIdentities();
+}
+
+/** Takes over a TeamSpeak identity (by UID or pasted) and, with it, its nickname. */
+async function importIdentity({ uid = null, text = null }) {
+  const result = await call("import_identity", { uid, text });
+  if (!result) return null;
+  state.identity = { uid: result.uid, level: result.level };
+  let note = "";
+  const nick = result.nickname?.trim();
+  if (nick && nick !== state.config.nickname && nick.length >= 3 && nick.length <= 30) {
+    if (await updateConfig((config) => { config.nickname = nick; })) {
+      state.form.nickname = nick;
+      note = ` Dein Nickname ist jetzt „${nick}“.`;
+    }
+  }
+  const later = state.status === "connected" ? " Gilt ab der nächsten Verbindung." : "";
+  toast(`Identität übernommen – deine Server erkennen dich jetzt wie in TeamSpeak.${note}${later}`);
+  if ($("app").dataset.view === "connect") {
+    readForm();
+    renderConnect();
+  }
+  return result;
+}
+
+/** On the connect screen: offers the TeamSpeak identity if Nachhall uses a different one. */
+function identityHint() {
+  const found = state.tsIdentities;
+  if (!found?.length || !state.identity || state.config.ui.identityHintDismissed) return "";
+  if (found.some((f) => f.uid === state.identity.uid)) return "";
+  const best = found.find((f) => f.isDefault) ?? found[0];
+  return `
+    <div class="id-hint" role="note">
+      ${icon("id", "id-icon")}
+      <div class="id-hint-text"><b>Deine TeamSpeak-Identität übernehmen?</b>
+        <span>Dann erkennen dich deine Server wieder, mit Gruppen und Rechten${best.nickname ? ` – als ${esc(best.nickname)}` : ""}.</span></div>
+      <div class="id-hint-actions">
+        <button type="button" class="btn small" data-action="identity-hint-no">Nein danke</button>
+        <button type="button" class="btn small primary" data-action="identity-hint-yes" data-uid="${esc(best.uid)}">Übernehmen</button>
+      </div>
+    </div>`;
 }
 
 // ── Global event handling ──────────────────────────────────
@@ -1472,6 +1575,13 @@ const actions = {
   "bookmark-new": () => editBookmark(),
   "bookmark-edit": (el) => editBookmark(el.dataset.id),
   "bookmark-del": (el) => deleteBookmark(el.dataset.id),
+  "identity-hint-yes": (el) => importIdentity({ uid: el.dataset.uid }),
+  "identity-hint-no": async () => {
+    readForm();
+    await updateConfig((config) => { config.ui.identityHintDismissed = true; });
+    renderConnect();
+    toast("Alles klar. Du findest das jederzeit unter Einstellungen → Identität.");
+  },
   "menu-message": () => {
     const c = clientById(menuClient());
     closeMenu();
@@ -1681,6 +1791,20 @@ async function start() {
   } else {
     autoConnect();
   }
+
+  // Offer the TeamSpeak identity once it is known which one Nachhall uses.
+  Promise.all([backend.invoke("current_identity"), backend.invoke("teamspeak_identities")])
+    .then(([current, found]) => {
+      state.identity = current;
+      state.tsIdentities = found;
+      if ($("app").dataset.view === "connect" && state.status !== "connecting") {
+        const focused = document.activeElement?.name;
+        readForm();
+        renderConnect();
+        if (focused) $("connect-form")?.[focused]?.focus();
+      }
+    })
+    .catch(() => {});
 }
 
 start().catch((error) => {

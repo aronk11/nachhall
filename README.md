@@ -39,7 +39,8 @@ bekommt das Update beim Schließen installiert. Von Hand: „Nach Updates suchen
   und Privatnachrichten, ungelesene Nachrichten im Fenstertitel
 - Mikrofon/Ton stumm (auch vor dem Verbinden), Abwesend, Nickname ändern
 - Automatisches Neuverbinden bei Aussetzern, Ping und Paketverlust in der Titelleiste
-- Die Identität (dein Schlüssel) wird einmal erzeugt und wiederverwendet
+- Identität aus TeamSpeak 6 oder 3 übernehmen (automatisch gefunden oder als Export eingefügt), damit
+  Server dich wiedererkennen; sonst wird einmal eine eigene erzeugt
 
 ## Bauen und starten
 
@@ -97,6 +98,7 @@ crates/core   Verbindung, Zustand, Audio. Kennt keine Oberfläche.
   audio/        Aufnahme, Sprachverarbeitung (Gate, RNNoise, Opus), Mixer, Resampler
   tree.rs       Channel-Reihenfolge und Spacer
   identity.rs   Schlüssel laden und speichern
+  teamspeak.rs  Identitäten aus TeamSpeak 6/3 lesen
 src-tauri     Fenster, Einstellungen, Push-to-Talk-Taste, Self-Update, Brücke zur Oberfläche
 ui            HTML, CSS, JavaScript ohne Framework
 ```
@@ -106,8 +108,8 @@ Das TeamSpeak-Protokoll selbst kommt von [tsclientlib](https://github.com/ReSpea
 
 ## Was geprüft ist
 
-- 29 automatische Tests: Channel-Reihenfolge, Spacer, Resampler, Sprach-Gate, Tastenkürzel,
-  Opus hin und zurück durch den Mixer, Lautstärken, Identität, Einstellungen
+- 30 automatische Tests: Channel-Reihenfolge, Spacer, Resampler, Sprach-Gate, Tastenkürzel,
+  Opus hin und zurück durch den Mixer, Lautstärken, Identität, TeamSpeak-Identitäten lesen, Einstellungen
 - Der Fehlerpfad „Server nicht erreichbar“ und „kein Audiogerät“ lief real durch
 - Die Oberfläche wurde mit dem Schein-Server im Browser durchgeklickt
 

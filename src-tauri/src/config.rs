@@ -49,11 +49,13 @@ pub struct UiConfig {
 	pub sounds: bool,
 	pub sound_volume: f32,
 	pub auto_connect: bool,
+	/// The user said no to taking over the TeamSpeak identity; do not ask again.
+	pub identity_hint_dismissed: bool,
 	pub last_server: Option<LastServer>,
 }
 
 impl Default for UiConfig {
-	fn default() -> Self { Self { sounds: true, sound_volume: 0.5, auto_connect: false, last_server: None } }
+	fn default() -> Self { Self { sounds: true, sound_volume: 0.5, auto_connect: false, identity_hint_dismissed: false, last_server: None } }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
