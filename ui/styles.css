@@ -546,7 +546,7 @@ input[type="range"]::-moz-range-thumb { width: 14px; height: 14px; border: 0; bo
 .auto-note { margin-top: 22px; color: var(--faint); font-size: 12.5px; display: flex; align-items: center; gap: 8px; position: relative; }
 .auto-note b { color: var(--dim); font-weight: 500; }
 .auto-note .ic { width: 15px; height: 15px; color: var(--amber); }
-.empty .btn { display: flex; width: fit-content; align-items: center; gap: 6px; }
+.empty .btn.small { display: flex; width: fit-content; align-items: center; gap: 6px; }
 .btn .ic { width: 15px; height: 15px; }
 .btn.small { display: inline-flex; align-items: center; gap: 6px; }
 .hint { display: flex; align-items: center; gap: 7px; color: var(--faint); font-size: 12px; margin: 4px 0 0; }
