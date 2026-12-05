@@ -141,7 +141,10 @@ function renderUpdate() {
     root.innerHTML = "";
   } else {
     const connected = state.status === "connected" || state.status === "connecting";
-    const notes = (u.notes ?? "").split("\n").map((l) => l.trim()).filter(Boolean).slice(0, 4);
+    // Changelog entries wrap onto indented lines; those belong to the entry above.
+    const notes = (u.notes ?? "").replace(/
+[ 	]+(?![-*])/g, " ").split("
+").map((l) => l.trim()).filter(Boolean).slice(0, 4);
     root.innerHTML = `
       <div class="update-card" role="status">
         <div class="update-head">${icon("mark")}<b>Nachhall ${esc(u.version)} ist bereit</b></div>
