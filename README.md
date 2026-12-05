@@ -1,9 +1,26 @@
 # Nachhall
 
-Ein TeamSpeak-3-Client in Rust mit einer Oberfläche, die man gern ansieht.
+Ein inoffizieller Client für TeamSpeak-3-Server, gebaut in Rust, mit einer Oberfläche, die man gern ansieht.
 Er verbindet sich mit ganz normalen TeamSpeak-Servern, niemand sonst muss etwas umstellen.
 
 Stand: **0.1, früher Prototyp.** Siehe „Was geprüft ist“ weiter unten.
+
+## Herunterladen
+
+Fertige Installer gibt es unter [Releases](https://github.com/aronk11/nachhall/releases/latest):
+
+- **Windows:** `Nachhall_x.y.z_x64-setup.exe`. Installiert ohne Adminrechte für deinen Benutzer.
+  Der Installer ist nicht code-signiert, Windows SmartScreen fragt deshalb beim ersten Mal nach
+  („Weitere Informationen“ → „Trotzdem ausführen“).
+- **Linux:** `.AppImage` (aktualisiert sich selbst) oder `.deb`.
+- **macOS:** noch kein fertiges Paket, selbst bauen (siehe unten).
+
+### Updates
+
+Nachhall schaut kurz nach dem Start und danach alle sechs Stunden nach, ob es ein neueres Release gibt.
+Ein Update wird im Hintergrund geladen und gegen den Signaturschlüssel des Projekts geprüft; unsignierte
+oder fremd signierte Pakete werden verworfen. Danach bietet Nachhall den Neustart an. Wer nicht klickt,
+bekommt das Update beim Schließen installiert. Von Hand: „Nach Updates suchen“ unten auf dem Startbildschirm.
 
 ## Was drin ist
 
@@ -55,6 +72,16 @@ cargo run -p nachhall-core --example probe -- ts.example.org MeinName
 
 Gibt jedes Ereignis der Verbindung als JSON-Zeile aus.
 
+### Ein Release veröffentlichen
+
+1. Version in `src-tauri/tauri.conf.json` und `Cargo.toml` hochzählen, Abschnitt in `CHANGELOG.md` ergänzen.
+2. Committen, Tag setzen und pushen: `git tag v0.2.0 && git push origin main v0.2.0`.
+3. Der Workflow `release.yml` baut die Installer, signiert die Update-Pakete und veröffentlicht das Release
+   samt `latest.json`. Der Changelog-Abschnitt wird zu den Release-Notizen, die Nachhall beim Update anzeigt.
+
+Dafür braucht das Repo die Secrets `TAURI_SIGNING_PRIVATE_KEY` und `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`.
+Der passende öffentliche Schlüssel steht in `tauri.conf.json`.
+
 ## Aufbau
 
 ```
@@ -63,7 +90,7 @@ crates/core   Verbindung, Zustand, Audio. Kennt keine Oberfläche.
   audio/        Aufnahme, Sprachverarbeitung (Gate, RNNoise, Opus), Mixer, Resampler
   tree.rs       Channel-Reihenfolge und Spacer
   identity.rs   Schlüssel laden und speichern
-src-tauri     Fenster, Einstellungen, Push-to-Talk-Taste, Brücke zur Oberfläche
+src-tauri     Fenster, Einstellungen, Push-to-Talk-Taste, Self-Update, Brücke zur Oberfläche
 ui            HTML, CSS, JavaScript ohne Framework
 ```
 
@@ -77,9 +104,10 @@ Das TeamSpeak-Protokoll selbst kommt von [tsclientlib](https://github.com/ReSpea
 - Der Fehlerpfad „Server nicht erreichbar“ und „kein Audiogerät“ lief real durch
 - Die Oberfläche wurde mit dem Schein-Server im Browser durchgeklickt
 
+- Unter Windows 11 gebaut, gestartet und alle Tests grün; Linux baut in der CI
+
 **Noch nicht geprüft:** eine Verbindung zu einem echten TeamSpeak-Server und echte Audiogeräte.
-Die Entwicklungsumgebung hatte beides nicht. Der erste Start gegen deinen Server ist also der eigentliche Test.
-Gebaut wurde bisher nur unter Linux; macOS und Windows sollten gehen, sind aber ungetestet.
+Der erste Start gegen deinen Server ist also der eigentliche Test. macOS ist ungetestet.
 
 ## Bekannte Lücken
 
@@ -97,4 +125,5 @@ Nachhall ist ein unabhängiges Projekt und steht in keiner Verbindung zur TeamSp
 „TeamSpeak“ ist deren Marke. Der Client nutzt eine per Reverse Engineering entstandene
 Protokoll-Bibliothek; ob der Betreiber deines Servers fremde Clients duldet, klärst du am besten mit ihm.
 
-Lizenz: MIT oder Apache-2.0. Schrift: Geist (SIL Open Font License, siehe `ui/fonts/OFL.txt`).
+Lizenz: MIT oder Apache-2.0, nach deiner Wahl (`LICENSE-MIT`, `LICENSE-APACHE`).
+Schrift: Geist (SIL Open Font License, siehe `ui/fonts/OFL.txt`).
