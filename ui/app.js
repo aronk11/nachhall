@@ -1,5 +1,9 @@
 import { createMock } from "./mock.js";
-import { clockTime, esc, hue, humanizeError, initials, isReservedKey, keyLabel, renderText } from "./util.js";
+import { configureSounds, play } from "./sounds.js";
+import {
+  bindingFromEvent, bindingMatches, clockTime, esc, hue, humanizeError, initials, isModifierCode, keyLabel,
+  parseServerLink, renderText, serverLink, setKeyboardLayout,
+} from "./util.js";
 
 // ── Backend ────────────────────────────────────────────────
 
@@ -10,6 +14,10 @@ const backend = tauri
       invoke: tauri.core.invoke,
       listen: (cb) => tauri.event.listen("engine", (e) => cb(e.payload)),
       listenUpdate: (cb) => tauri.event.listen("update", (e) => cb(e.payload)),
+      /** Mute changes made by a global hotkey. */
+      listenLocal: (cb) => tauri.event.listen("local-state", (e) => cb(e.payload)),
+      /** Hotkeys the UI carries out itself (away). */
+      listenHotkey: (cb) => tauri.event.listen("hotkey", (e) => cb(e.payload)),
       window: tauri.window.getCurrentWindow(),
     }
   : createMock();
@@ -27,10 +35,14 @@ async function call(name, args) {
 // ── State ──────────────────────────────────────────────────
 
 const state = {
-  platform: { os: "browser", customFrame: true, version: "" },
+  platform: { os: "browser", customFrame: true, version: "", hookHotkeys: false },
   config: null,
   session: 0,
   status: "disconnected",
+  /** The server of the current or last connection attempt. */
+  target: null,
+  /** Messages that arrived in the open conversation while the window was in the background. */
+  unseen: 0,
   /** Set when the user chose to leave, so the disconnect is not shown as an error. */
   leaving: false,
   connectError: null,
@@ -55,6 +67,39 @@ const avatar = (name) => `<span class="avatar" style="--h:${hue(name)}">${esc(in
 const me = () => state.snap?.clients.find((c) => c.id === state.snap.ownClientId);
 const clientById = (id) => state.snap?.clients.find((c) => c.id === id);
 const channelById = (id) => state.snap?.channels.find((c) => c.id === id);
+
+/** `Parent/Child` — how TeamSpeak names a channel when connecting or in links. */
+function channelPath(id) {
+  const names = [];
+  for (let c = channelById(id); c; c = channelById(c.parent)) names.unshift(c.name.replaceAll("/", "\\/"));
+  return names.join("/");
+}
+
+/** Flashes the taskbar entry when something needs the user and the window is in the background. */
+function attention() {
+  if (document.hasFocus()) return;
+  backend.window?.requestUserAttention?.(2).catch(() => {});
+}
+
+/** Unread messages show up in the window title (and so in the taskbar). */
+function updateTitle() {
+  let unread = state.unseen;
+  for (const conv of state.convs.values()) unread += conv.unread;
+  const base = state.snap ? `${state.snap.server.name} – Nachhall` : "Nachhall";
+  document.title = unread ? `(${unread}) ${base}` : base;
+}
+
+/** The global binding for an action, if there is one. */
+function hotkeyFor(action) {
+  const c = state.config;
+  if (action === "pushToTalk") return c.audio.mode === "pushToTalk" ? c.audio.pttKey : null;
+  return c.hotkeys?.[action] ?? null;
+}
+
+const withKey = (text, action) => {
+  const key = hotkeyFor(action);
+  return key ? `${text} (${keyLabel(key)})` : text;
+};
 
 // ── Toasts ─────────────────────────────────────────────────
 
@@ -126,10 +171,25 @@ async function installUpdate() {
 
 // ── Connect screen ─────────────────────────────────────────
 
+function bookmarkCard(b) {
+  const meta = [b.address, b.channel].filter(Boolean).join(" · ");
+  return `
+    <div class="bm" role="button" tabindex="0" data-action="bookmark" data-id="${esc(b.id)}" title="Verbinden mit ${esc(b.address)}">
+      ${avatar(b.name)}
+      <b>${esc(b.name)}${b.hasPassword ? icon("lock", "bm-lock") : ""}</b>
+      <span>${esc(meta)}</span>
+      <div class="bm-tools">
+        <button class="bm-tool" data-action="bookmark-edit" data-id="${esc(b.id)}" aria-label="Lesezeichen ${esc(b.name)} bearbeiten" title="Bearbeiten">${icon("edit")}</button>
+        <button class="bm-tool danger" data-action="bookmark-del" data-id="${esc(b.id)}" aria-label="Lesezeichen ${esc(b.name)} löschen" title="Löschen">${icon("x")}</button>
+      </div>
+    </div>`;
+}
+
 function renderConnect() {
   const { form, config, status, connectError } = state;
   const busy = status === "connecting";
   const bookmarks = config?.bookmarks ?? [];
+  const last = config?.ui?.lastServer;
   $("connect-view").innerHTML = `
     <form class="connect-form" id="connect-form" novalidate>
       <h1>Rein in den <em>Channel</em>.</h1>
@@ -149,22 +209,21 @@ function renderConnect() {
         ? `<button type="button" class="btn block" data-action="cancel-connect"><span class="spinner"></span> Verbinde … Abbrechen</button>`
         : `<button type="submit" class="btn primary block">Verbinden</button>`}
       <div class="connect-foot">
-        <button type="button" class="btn small" data-action="settings">${icon("sliders")} Audio einrichten</button>
+        <div class="foot-row">
+          <button type="button" class="btn small" data-action="settings">${icon("sliders")} Einstellungen</button>
+          <span class="foot-mutes" id="foot-mutes">${muteButtons(" small")}</span>
+        </div>
         ${versionLine()}
       </div>
     </form>
     <section class="bookmarks">
       <div class="rings" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
-      <h2>Lesezeichen</h2>
+      <div class="bm-title"><h2>Lesezeichen</h2>${bookmarks.length ? `<button type="button" class="btn small" data-action="bookmark-new">${icon("plus")} Neu</button>` : ""}</div>
       ${bookmarks.length
-        ? `<div class="bm-grid">${bookmarks.map((b) => `
-            <div class="bm" role="button" tabindex="0" data-action="bookmark" data-id="${esc(b.id)}">
-              ${avatar(b.name)}
-              <b>${esc(b.name)}</b>
-              <span>${esc(b.address)}</span>
-              <button class="bm-del" data-action="bookmark-del" data-id="${esc(b.id)}" aria-label="Lesezeichen ${esc(b.name)} löschen">${icon("x")}</button>
-            </div>`).join("")}</div>`
-        : `<div class="empty"><b>Noch keine Lesezeichen</b>Setz beim Verbinden den Haken bei „Als Lesezeichen merken“, dann steht der Server beim nächsten Mal hier.</div>`}
+        ? `<div class="bm-grid">${bookmarks.map(bookmarkCard).join("")}</div>`
+        : `<div class="empty"><b>Noch keine Lesezeichen</b>Setz beim Verbinden den Haken bei „Als Lesezeichen merken“, dann steht der Server beim nächsten Mal hier – auf Wunsch mit Passwort.
+            <button type="button" class="btn small" data-action="bookmark-new" style="margin-top:14px">${icon("plus")} Lesezeichen anlegen</button></div>`}
+      ${last && config.ui.autoConnect ? `<p class="auto-note">${icon("enter")} Beim Start verbindet Nachhall automatisch mit <b>${esc(last.address)}</b>.</p>` : ""}
     </section>`;
 }
 
@@ -179,18 +238,25 @@ function readForm() {
   };
 }
 
-async function connect({ address, nickname, password = "", channel = null, save = false }) {
+async function connect({ address, nickname, password = "", channel = null, channelPassword = null, save = false, bookmarkId = null }) {
   address = address.trim();
   nickname = nickname.trim();
+  if (state.status === "connected" || state.status === "reconnecting") {
+    state.leaving = true;
+    await rememberChannel();
+    await call("disconnect");
+    showConnect();
+  }
   state.connectError = null;
   state.leaving = false;
   state.status = "connecting";
+  state.form.address = address;
   renderConnect();
 
   let session;
   try {
     session = await backend.invoke("connect", {
-      config: { address, nickname, serverPassword: password || null, channel, channelPassword: null },
+      config: { address, nickname, serverPassword: password || null, channel, channelPassword },
     });
   } catch (error) {
     state.status = "disconnected";
@@ -199,19 +265,48 @@ async function connect({ address, nickname, password = "", channel = null, save 
     return;
   }
   state.session = Math.max(state.session, session);
+  state.target = { address, channel, bookmarkId };
 
   // Remember the nickname, and the server if asked to.
-  const config = structuredClone(state.config);
-  config.nickname = nickname;
-  if (save && !config.bookmarks.some((b) => b.address === address)) {
-    config.bookmarks.push({ id: crypto.randomUUID(), name: address.replace(/:\d+$/, ""), address, nickname, channel });
+  if (save && !bookmarkId) {
+    const existing = state.config.bookmarks.find((b) => b.address === address);
+    bookmarkId = existing?.id ?? crypto.randomUUID();
+    state.target.bookmarkId = bookmarkId;
+    const stored = password ? (await call("set_bookmark_password", { id: bookmarkId, password })) !== undefined : false;
+    await updateConfig((config) => {
+      if (!config.bookmarks.some((b) => b.id === bookmarkId)) {
+        config.bookmarks.push({ id: bookmarkId, name: address.replace(/:\d+$/, ""), address, nickname, channel, hasPassword: false });
+      }
+      if (stored) config.bookmarks.find((b) => b.id === bookmarkId).hasPassword = true;
+    });
   }
   state.form.save = false;
-  await saveConfig(config);
+  state.form.password = "";
+  await updateConfig((config) => { config.nickname = nickname; });
+}
+
+/** Connects to a bookmark, with its stored password. */
+async function connectBookmark(b) {
+  readForm();
+  const nickname = b.nickname || state.config.nickname;
+  const password = b.hasPassword ? (await call("bookmark_password", { id: b.id })) ?? "" : state.form.password;
+  await connect({ address: b.address, nickname, password, channel: b.channel, bookmarkId: b.id });
+}
+
+/** Stores where we are, so the next start can come back to the same channel. */
+async function rememberChannel() {
+  if (!state.target) return;
+  const lastServer = {
+    address: state.target.address,
+    channel: (state.snap && channelPath(state.snap.ownChannelId)) || state.target.channel || null,
+    bookmarkId: state.target.bookmarkId,
+  };
+  await updateConfig((config) => { config.ui.lastServer = lastServer; });
 }
 
 async function disconnect() {
   state.leaving = true;
+  await rememberChannel();
   await call("disconnect");
   // The engine confirms with a status event; do not wait for it to update the UI.
   showConnect();
@@ -227,6 +322,9 @@ function showConnect() {
   $("connect-view").hidden = false;
   $("ping").hidden = true;
   $("tb-server").textContent = "";
+  state.unseen = 0;
+  state.convs = new Map();
+  updateTitle();
   renderConnect();
 }
 
@@ -275,6 +373,8 @@ function onStatus({ state: next, detail }) {
   if (next === "connected") {
     banner.hidden = true;
     if ($("app").dataset.view !== "session") showSession();
+    if (previous !== "connected") play("connected");
+    if (previous === "connecting") rememberChannel();
   } else if (next === "reconnecting") {
     banner.hidden = false;
     banner.innerHTML = `<span class="spinner"></span> Verbindung unterbrochen. Nachhall verbindet neu …`;
@@ -287,6 +387,9 @@ function onStatus({ state: next, detail }) {
         : humanizeError(detail, "Die Verbindung wurde getrennt.");
       // A clean end without a reason while connected is the server closing on us.
       if (!detail && previous !== "connecting") state.connectError = { text: "Die Verbindung wurde vom Server beendet.", raw: "" };
+      play("disconnected");
+      attention();
+      if (previous !== "connecting") rememberChannel();
     }
     state.leaving = false;
     showConnect();
@@ -309,7 +412,7 @@ function onSnapshot(snap) {
   const people = snap.clients.filter((c) => !c.isQuery).length;
   $("server-meta").textContent = `${people} von ${snap.server.maxClients} online`;
   $("tb-server").innerHTML = `<b>${esc(snap.server.name)}</b>`;
-  document.title = `${snap.server.name} – Nachhall`;
+  updateTitle();
 
   renderTree();
   renderStage();
@@ -407,6 +510,7 @@ function renderTree() {
   $("tree").innerHTML = html.join("") || `<div class="empty" style="padding:14px 10px">Nichts gefunden.</div>`;
 }
 
+
 // ── Stage: the people in your channel ──────────────────────
 
 function tileSub(c, own) {
@@ -430,8 +534,13 @@ function renderStage() {
   const path = [];
   for (let c = channel && channelById(channel.parent); c; c = channelById(c.parent)) path.unshift(c.name);
   $("stage-head").innerHTML = channel ? `
-    <div class="eyebrow">${esc(path.length ? path.join(" / ") : "Dein Channel")}</div>
-    <h2>${esc(channel.name)} ${channel.hasPassword ? icon("lock") : ""}</h2>
+    <div class="stage-title">
+      <div>
+        <div class="eyebrow">${esc(path.length ? path.join(" / ") : "Dein Channel")}</div>
+        <h2>${esc(channel.name)} ${channel.hasPassword ? icon("lock") : ""}</h2>
+      </div>
+      <button class="btn small" data-action="copy-invite" title="Einen Link kopieren, über den andere direkt in diesen Channel kommen">${icon("link")} Einladen</button>
+    </div>
     ${channel.topic ? `<p>${esc(channel.topic)}</p>` : ""}` : "";
 
   // Reconcile instead of re-rendering, so tiles do not flicker or replay
@@ -448,6 +557,7 @@ function renderStage() {
     if (c.away !== null) classes.push("away");
     if (c.outputMuted) classes.push("deaf");
     if (c.volume === 0) classes.push("quiet");
+    if (own) classes.push("own");
     const signature = [c.name, classes.join(" "), text, subClass, subIcon].join("\u0001");
 
     let el = existing.get(c.id);
@@ -470,7 +580,18 @@ function renderStage() {
   for (const el of existing.values()) el.remove();
 
   if (members.length <= 1) {
-    tiles.insertAdjacentHTML("beforeend", `<div class="stage-empty"><b>Gerade ist niemand sonst hier.</b>Sobald jemand dazukommt, siehst du ihn an dieser Stelle.</div>`);
+    tiles.insertAdjacentHTML("beforeend", `<div class="stage-empty"><b>Gerade ist niemand sonst hier.</b>Sobald jemand dazukommt, siehst du ihn an dieser Stelle. Mit „Einladen“ kopierst du einen Link, der direkt hierher führt.</div>`);
+  }
+}
+
+async function copyInvite(channelId = state.snap?.ownChannelId) {
+  if (!state.target) return;
+  const url = serverLink(state.target.address, channelPath(channelId));
+  try {
+    await navigator.clipboard.writeText(url);
+    toast("Einladungslink kopiert. Wer ihn öffnet, landet direkt in diesem Channel.");
+  } catch {
+    toast(`Einladungslink: ${url}`);
   }
 }
 
@@ -479,12 +600,21 @@ function renderStage() {
 function selfStatus() {
   const own = me();
   const audio = state.config.audio;
-  if (own?.away != null) return "Abwesend";
+  if (own?.away != null) return own.away ? `Abwesend: ${esc(own.away)}` : "Abwesend";
   if (state.soundMuted) return "Ton aus";
   if (state.micMuted) return "Mikrofon aus";
   if (audio.mode === "pushToTalk") return audio.pttKey ? `Push-to-Talk <kbd>${esc(keyLabel(audio.pttKey))}</kbd>` : "Push-to-Talk – keine Taste gewählt";
   if (audio.mode === "continuous") return "Sendet dauerhaft";
   return "Sprachaktivierung";
+}
+
+/** The two mute buttons, shared by the self panel and the connect screen. */
+function muteButtons(extra = "") {
+  const mic = withKey(state.micMuted ? "Mikrofon einschalten" : "Mikrofon stummschalten", "toggleMic");
+  const sound = withKey(state.soundMuted ? "Ton einschalten" : "Ton ausschalten", "toggleSound");
+  return `
+    <button type="button" class="icon-btn${extra}${state.micMuted ? " on" : ""}" data-action="toggle-mic" aria-pressed="${state.micMuted}" title="${esc(mic)}" aria-label="${esc(mic)}">${icon(state.micMuted ? "mic-off" : "mic")}</button>
+    <button type="button" class="icon-btn${extra}${state.soundMuted ? " on" : ""}" data-action="toggle-sound" aria-pressed="${state.soundMuted}" title="${esc(sound)}" aria-label="${esc(sound)}">${icon(state.soundMuted ? "sound-off" : "sound")}</button>`;
 }
 
 function renderSelf() {
@@ -505,24 +635,50 @@ function renderSelf() {
       <i></i>${audio.mode === "voiceActivity" ? "<u></u>" : ""}
     </div>
     <div class="self-actions">
-      <button class="icon-btn${state.micMuted ? " on" : ""}" data-action="toggle-mic" aria-pressed="${state.micMuted}" title="Mikrofon ${state.micMuted ? "einschalten" : "stummschalten"}">${icon(state.micMuted ? "mic-off" : "mic")}</button>
-      <button class="icon-btn${state.soundMuted ? " on" : ""}" data-action="toggle-sound" aria-pressed="${state.soundMuted}" title="Ton ${state.soundMuted ? "einschalten" : "ausschalten"}">${icon(state.soundMuted ? "sound-off" : "sound")}</button>
-      <button class="icon-btn${away ? " on calm" : ""}" data-action="toggle-away" aria-pressed="${away}" title="${away ? "Wieder da" : "Als abwesend markieren"}">${icon("moon")}</button>
-      <button class="icon-btn" data-action="settings" title="Einstellungen">${icon("sliders")}</button>
+      ${muteButtons()}
+      <button class="icon-btn${away ? " on calm" : ""}" data-action="toggle-away" aria-pressed="${away}" title="${esc(withKey(away ? "Wieder da" : "Als abwesend markieren", "toggleAway"))}">${icon("moon")}</button>
+      <button class="icon-btn" data-action="settings" title="Einstellungen (Strg + ,)">${icon("sliders")}</button>
       <button class="icon-btn leave" data-action="disconnect" title="Verbindung trennen">${icon("power")}</button>
     </div>`;
 }
 
+/** Shows the mute state wherever it is visible right now. */
+function renderMutes() {
+  if ($("app").dataset.view === "session") renderSelf();
+  else {
+    const row = $("foot-mutes");
+    if (row) row.innerHTML = muteButtons(" small");
+  }
+}
+
 async function toggleMic() {
   state.micMuted = !state.micMuted;
-  renderSelf();
+  play(state.micMuted ? "micOff" : "micOn");
+  renderMutes();
   await call("set_mic_muted", { muted: state.micMuted });
 }
 
 async function toggleSound() {
   state.soundMuted = !state.soundMuted;
-  renderSelf();
+  play(state.soundMuted ? "soundOff" : "soundOn");
+  renderMutes();
   await call("set_sound_muted", { muted: state.soundMuted });
+}
+
+/** A global hotkey changed the mute state; the backend already applied it. */
+function onLocalState({ micMuted, soundMuted, changed }) {
+  state.micMuted = micMuted;
+  state.soundMuted = soundMuted;
+  if (changed === "mic") play(micMuted ? "micOff" : "micOn");
+  else play(soundMuted ? "soundOff" : "soundOn");
+  renderMutes();
+}
+
+function onHotkey(action) {
+  if (action === "toggleAway" && state.status === "connected") {
+    // From a hotkey there is no time for a dialog: away without a message.
+    call("set_away", { message: me()?.away != null ? null : "" });
+  }
 }
 
 // ── Chat ───────────────────────────────────────────────────
@@ -535,16 +691,23 @@ function conversation(id, title) {
 function pushItem(conv, item) {
   conv.items.push({ ...item, at: new Date() });
   if (conv.items.length > 500) conv.items.splice(0, conv.items.length - 500);
-  if (conv.id === state.activeConv) renderMessages();
-  else if (item.kind === "msg") {
+  if (conv.id === state.activeConv) {
+    renderMessages();
+    if (item.kind === "msg" && !item.own && !document.hasFocus()) {
+      state.unseen += 1;
+      updateTitle();
+    }
+  } else if (item.kind === "msg") {
     conv.unread += 1;
     renderChatTabs();
+    updateTitle();
   }
 }
 
 function onChat(msg) {
   let conv;
   if (msg.target.kind === "client") {
+    // The engine keys private chats by the other person, also for our own echo.
     const other = clientById(msg.target.clientId);
     conv = conversation(`client:${msg.target.clientId}`, other?.name ?? msg.fromName);
     conv.clientId = msg.target.clientId;
@@ -552,19 +715,27 @@ function onChat(msg) {
     conv = conversation(msg.target.kind);
   }
   pushItem(conv, { kind: "msg", fromId: msg.fromId, name: msg.fromName, own: msg.own, text: msg.text });
-  if (!msg.own && msg.target.kind === "client" && conv.id !== state.activeConv) {
-    toast(`${msg.fromName}: ${msg.text.slice(0, 120)}`);
+  if (!msg.own && msg.target.kind === "client") {
+    play("message");
+    attention();
+    if (conv.id !== state.activeConv) toast(`${msg.fromName}: ${msg.text.slice(0, 120)}`);
   }
 }
 
 function onActivity({ kind, name, detail }) {
   const b = `<b>${esc(name)}</b>`;
   switch (kind) {
-    case "joinedChannel": return pushItem(conversation("channel"), { kind: "sys", html: `${b} ist dazugekommen` });
-    case "leftChannel": return pushItem(conversation("channel"), { kind: "sys", html: `${b} ist gegangen` });
+    case "joinedChannel":
+      play("join");
+      return pushItem(conversation("channel"), { kind: "sys", html: `${b} ist dazugekommen` });
+    case "leftChannel":
+      play("leave");
+      return pushItem(conversation("channel"), { kind: "sys", html: `${b} ist gegangen` });
     case "connected": return pushItem(conversation("server"), { kind: "sys", html: `${b} ist online${detail ? ` in ${esc(detail)}` : ""}` });
     case "disconnected": return pushItem(conversation("server"), { kind: "sys", html: `${b} ist offline` });
     case "poke":
+      play("poke");
+      attention();
       toast(`${name} stupst dich an${detail ? `: ${detail}` : "."}`);
       return pushItem(conversation("server"), { kind: "sys", html: `${b} stupst dich an${detail ? `: ${esc(detail)}` : ""}` });
   }
@@ -588,9 +759,11 @@ function renderMessages() {
   const conv = state.convs.get(state.activeConv);
   const box = $("messages");
   if (!conv || conv.items.length === 0) {
-    box.innerHTML = `<div class="chat-empty">Noch nichts geschrieben.</div>`;
+    box.innerHTML = `<div class="chat-empty">${conv?.id.startsWith("client:") ? "Nur ihr zwei seht, was hier steht." : "Noch nichts geschrieben."}</div>`;
     return;
   }
+  // Only follow new messages if the user has not scrolled up to read.
+  const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
   const html = [];
   let previous = null;
   for (const item of conv.items) {
@@ -607,12 +780,15 @@ function renderMessages() {
     previous = item;
   }
   box.innerHTML = html.join("");
-  box.scrollTop = box.scrollHeight;
+  const last = conv.items[conv.items.length - 1];
+  if (atBottom || last.own || box.dataset.conv !== conv.id) box.scrollTop = box.scrollHeight;
+  box.dataset.conv = conv.id;
 }
 
 function renderChat() {
   renderChatTabs();
   renderMessages();
+  updateTitle();
   const conv = state.convs.get(state.activeConv);
   $("composer-input").placeholder = conv?.id === "server" ? "An alle auf dem Server" : conv?.id === "channel" ? "An den Channel" : `An ${conv?.title ?? ""}`;
 }
@@ -625,18 +801,66 @@ function openConversation(id) {
   renderChat();
 }
 
+const sent = [];
+let sentIndex = -1;
+
 async function sendMessage(text) {
   const conv = state.convs.get(state.activeConv);
   if (!conv || !text.trim()) return;
+  sent.push(text);
+  if (sent.length > 50) sent.shift();
+  sentIndex = -1;
   const target = conv.id.startsWith("client:") ? { kind: "client", clientId: conv.clientId } : { kind: conv.id };
   await call("send_message", { target, text });
+}
+
+// ── Links ──────────────────────────────────────────────────
+
+async function openLink(url) {
+  const server = parseServerLink(url);
+  if (!server) return void call("open_link", { url });
+  if (state.status === "connected" || state.status === "connecting") {
+    const ok = await confirmDialog({
+      title: "Server wechseln?",
+      text: `Der Link führt zu ${server.address}${server.channel ? ` (${server.channel})` : ""}. Die aktuelle Verbindung wird dafür getrennt.`,
+      confirm: "Wechseln",
+    });
+    if (!ok) return;
+  }
+  const bookmark = state.config.bookmarks.find((b) => b.address === server.address);
+  await connect({
+    address: server.address,
+    nickname: server.nickname || bookmark?.nickname || state.config.nickname,
+    password: server.password || (bookmark?.hasPassword ? (await call("bookmark_password", { id: bookmark.id })) ?? "" : ""),
+    channel: server.channel,
+    channelPassword: server.channelPassword,
+    bookmarkId: bookmark?.id ?? null,
+  });
 }
 
 // ── Context menu ───────────────────────────────────────────
 
 function closeMenu() { $("menu-root").innerHTML = ""; }
 
-function openClientMenu(clientId, anchor) {
+function placeMenu(anchor, at) {
+  const menu = $("menu-root").firstElementChild;
+  const m = menu.getBoundingClientRect();
+  let left, top;
+  if (at) {
+    left = Math.min(at.x, innerWidth - m.width - 8);
+    top = Math.min(at.y, innerHeight - m.height - 8);
+  } else {
+    // Open beside the anchor, flipped or shifted so it stays inside the window.
+    const a = anchor.getBoundingClientRect();
+    left = a.right + 8;
+    if (left + m.width > innerWidth - 8) left = Math.max(8, a.left - m.width - 8);
+    top = Math.min(a.top, innerHeight - m.height - 8);
+  }
+  menu.style.left = `${Math.max(8, left)}px`;
+  menu.style.top = `${Math.max(8, top)}px`;
+}
+
+function openClientMenu(clientId, anchor, at) {
   const c = clientById(clientId);
   if (!c) return;
   const own = c.id === state.snap.ownClientId;
@@ -645,9 +869,11 @@ function openClientMenu(clientId, anchor) {
     <div class="menu" role="menu" data-client-menu="${c.id}">
       <div class="menu-head">${avatar(c.name)}<div><b>${esc(c.name)}</b><span>${esc(own ? "Das bist du" : c.serverGroups.join(", ") || channelById(c.channel)?.name || "")}</span></div></div>
       ${own ? `
-        <button class="menu-item" role="menuitem" data-action="rename">${icon("enter")} Nickname ändern</button>` : `
+        <button class="menu-item" role="menuitem" data-action="rename">${icon("enter")} Nickname ändern</button>
+        <button class="menu-item" role="menuitem" data-action="toggle-away">${icon("moon")} ${c.away != null ? "Wieder da" : "Als abwesend markieren"}</button>` : `
         <button class="menu-item" role="menuitem" data-action="menu-message">${icon("message")} Nachricht schreiben</button>
         <button class="menu-item" role="menuitem" data-action="menu-poke">${icon("bell")} Anstupsen</button>
+        ${c.channel !== state.snap.ownChannelId ? `<button class="menu-item" role="menuitem" data-action="channel" data-id="${c.channel}">${icon("enter")} Zu ${esc(c.name)} wechseln</button>` : ""}
         <div class="menu-sep"></div>
         <div class="menu-slider">
           <label><span>Lautstärke für dich</span><output>${percent} %</output></label>
@@ -655,15 +881,20 @@ function openClientMenu(clientId, anchor) {
         </div>
         <button class="menu-item" role="menuitem" data-action="menu-mute">${icon(c.volume === 0 ? "sound" : "sound-off")} ${c.volume === 0 ? "Wieder hören" : "Für mich stummschalten"}</button>`}
     </div>`;
-  const menu = $("menu-root").firstElementChild;
-  const a = anchor.getBoundingClientRect();
-  const m = menu.getBoundingClientRect();
-  // Open beside the anchor, flipped or shifted so it stays inside the window.
-  let left = a.right + 8;
-  if (left + m.width > innerWidth - 8) left = Math.max(8, a.left - m.width - 8);
-  const top = Math.max(8, Math.min(a.top, innerHeight - m.height - 8));
-  menu.style.left = `${left}px`;
-  menu.style.top = `${top}px`;
+  placeMenu(anchor, at);
+}
+
+function openChannelMenu(channelId, anchor, at) {
+  const ch = channelById(channelId);
+  if (!ch || ch.spacer) return;
+  const current = ch.id === state.snap.ownChannelId;
+  $("menu-root").innerHTML = `
+    <div class="menu" role="menu">
+      <div class="menu-head">${icon(ch.hasPassword ? "lock" : "channel")}<div><b>${esc(ch.name)}</b><span>${esc(ch.topic ?? (current ? "Hier bist du" : ""))}</span></div></div>
+      ${current ? "" : `<button class="menu-item" role="menuitem" data-action="channel" data-id="${ch.id}">${icon("enter")} Beitreten</button>`}
+      <button class="menu-item" role="menuitem" data-action="menu-invite" data-id="${ch.id}">${icon("link")} Einladungslink kopieren</button>
+    </div>`;
+  placeMenu(anchor, at);
 }
 
 // ── Modals ─────────────────────────────────────────────────
@@ -707,7 +938,33 @@ function prompt({ title, text = "", label, value = "", type = "text", confirm = 
   });
 }
 
+/** Asks a yes/no question. Resolves to `true` if confirmed. */
+function confirmDialog({ title, text, confirm = "OK", danger = false }) {
+  return new Promise((resolve) => {
+    closeModal();
+    $("modal-root").innerHTML = `
+      <div class="scrim" data-action="modal-dismiss">
+        <form class="modal narrow" role="alertdialog" aria-modal="true" aria-label="${esc(title)}">
+          <div class="modal-head"><h3>${esc(title)}</h3><button type="button" class="icon-btn" data-action="modal-close" aria-label="Schließen">${icon("x")}</button></div>
+          <div class="modal-body"><p>${esc(text)}</p></div>
+          <div class="modal-foot"><button type="button" class="btn" data-action="modal-close">Abbrechen</button><button type="submit" class="btn ${danger ? "danger" : "primary"}">${esc(confirm)}</button></div>
+        </form>
+      </div>`;
+    const form = $("modal-root").querySelector("form");
+    let done = false;
+    const finish = (result) => { if (!done) { done = true; resolve(result); } };
+    form.addEventListener("submit", (e) => {
+      e.preventDefault();
+      finish(true);
+      closeModal();
+    });
+    modalCleanup = () => finish(false);
+    form.querySelector('[type="submit"]').focus();
+  });
+}
+
 async function joinChannel(id) {
+  closeMenu();
   const ch = channelById(id);
   if (!ch || id === state.snap.ownChannelId) return;
   let password = null;
@@ -723,11 +980,12 @@ async function rename() {
   const name = await prompt({ title: "Nickname ändern", label: "Nickname (3 bis 30 Zeichen)", value: me()?.name ?? state.config.nickname, maxLength: 30, confirm: "Übernehmen" });
   if (name === null) return;
   if (state.status === "connected") await call("set_nickname", { name });
-  await saveConfig({ ...state.config, nickname: name.trim() });
+  await updateConfig((config) => { config.nickname = name.trim(); });
   renderSelf();
 }
 
 async function toggleAway() {
+  closeMenu();
   const own = me();
   if (!own) return;
   if (own.away != null) return void (await call("set_away", { message: null }));
@@ -735,28 +993,152 @@ async function toggleAway() {
   if (message !== null) await call("set_away", { message: message.trim() });
 }
 
-// ── Settings ───────────────────────────────────────────────
-
-/** Saves the config. Returns `false` if the backend rejected it. */
-async function saveConfig(config) {
-  try {
-    const warning = await backend.invoke("save_config", { config });
-    state.config = config;
-    if (warning) toast(warning, "error");
-    return true;
-  } catch (error) {
-    toast(humanizeError(error).text, "error");
-    return false;
-  }
+/** Creates or edits a bookmark, including its stored password. */
+async function editBookmark(id = null) {
+  closeModal();
+  const existing = id ? state.config.bookmarks.find((b) => b.id === id) : null;
+  const b = existing ?? { id: crypto.randomUUID(), name: "", address: "", nickname: null, channel: null, hasPassword: false };
+  $("modal-root").innerHTML = `
+    <div class="scrim" data-action="modal-dismiss">
+      <form class="modal narrow" role="dialog" aria-modal="true" aria-label="Lesezeichen" novalidate>
+        <div class="modal-head"><h3>${existing ? "Lesezeichen bearbeiten" : "Neues Lesezeichen"}</h3><button type="button" class="icon-btn" data-action="modal-close" aria-label="Schließen">${icon("x")}</button></div>
+        <div class="modal-body">
+          <div class="form-error" role="alert" hidden></div>
+          <label class="field"><span>Serveradresse</span><input class="input" name="address" value="${esc(b.address)}" placeholder="ts.example.org" autocomplete="off" spellcheck="false"></label>
+          <label class="field"><span>Name <i>(wie es hier angezeigt wird)</i></span><input class="input" name="name" value="${esc(b.name)}" maxlength="40" autocomplete="off"></label>
+          <div class="grid2">
+            <label class="field"><span>Nickname <i>(optional)</i></span><input class="input" name="nickname" value="${esc(b.nickname ?? "")}" maxlength="30" placeholder="${esc(state.config.nickname)}" autocomplete="off" spellcheck="false"></label>
+            <label class="field"><span>Channel <i>(optional)</i></span><input class="input" name="channel" value="${esc(b.channel ?? "")}" placeholder="Lobby/Unterchannel" autocomplete="off" spellcheck="false"></label>
+          </div>
+          <label class="field" style="margin-top:14px"><span>Serverpasswort <i>${b.hasPassword ? "(gespeichert – leer lassen, um es zu behalten)" : "(optional)"}</i></span>
+            <input class="input" name="password" type="password" autocomplete="new-password" placeholder="${b.hasPassword ? "••••••••" : ""}"></label>
+          ${b.hasPassword ? `<label class="check"><input type="checkbox" name="forget"> Gespeichertes Passwort löschen</label>` : ""}
+          <p class="hint">${icon("lock")} Passwörter liegen in der Windows-Anmeldeinformationsverwaltung, nicht in der Einstellungsdatei.</p>
+        </div>
+        <div class="modal-foot"><button type="button" class="btn" data-action="modal-close">Abbrechen</button><button type="submit" class="btn primary">Speichern</button></div>
+      </form>
+    </div>`;
+  const form = $("modal-root").querySelector("form");
+  const error = form.querySelector(".form-error");
+  form.address.focus();
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const address = form.address.value.trim();
+    const nickname = form.nickname.value.trim();
+    if (!address) {
+      error.hidden = false;
+      error.textContent = "Bitte eine Serveradresse eingeben.";
+      return form.address.focus();
+    }
+    if (nickname && (nickname.length < 3 || nickname.length > 30)) {
+      error.hidden = false;
+      error.textContent = "Der Nickname muss 3 bis 30 Zeichen lang sein.";
+      return form.nickname.focus();
+    }
+    let hasPassword = b.hasPassword;
+    if (form.forget?.checked) {
+      if ((await call("set_bookmark_password", { id: b.id, password: null })) === undefined) return;
+      hasPassword = false;
+    }
+    if (form.password.value) {
+      if ((await call("set_bookmark_password", { id: b.id, password: form.password.value })) === undefined) return;
+      hasPassword = true;
+    }
+    const next = {
+      ...b,
+      address,
+      name: form.name.value.trim() || address.replace(/:\d+$/, ""),
+      nickname: nickname || null,
+      channel: form.channel.value.trim() || null,
+      hasPassword,
+    };
+    const ok = await updateConfig((config) => {
+      const i = config.bookmarks.findIndex((x) => x.id === b.id);
+      if (i >= 0) config.bookmarks[i] = next;
+      else config.bookmarks.push(next);
+    });
+    if (!ok) return;
+    closeModal();
+    readForm();
+    renderConnect();
+  });
 }
 
-async function openSettings() {
+async function deleteBookmark(id) {
+  const b = state.config.bookmarks.find((x) => x.id === id);
+  if (!b) return;
+  const ok = await confirmDialog({
+    title: "Lesezeichen löschen?",
+    text: `„${b.name}“ verschwindet aus der Liste${b.hasPassword ? ", das gespeicherte Passwort ebenfalls" : ""}.`,
+    confirm: "Löschen",
+    danger: true,
+  });
+  if (!ok) return;
+  readForm();
+  await updateConfig((config) => {
+    config.bookmarks = config.bookmarks.filter((x) => x.id !== id);
+    if (config.ui.lastServer?.bookmarkId === id) config.ui.lastServer.bookmarkId = null;
+  });
+  renderConnect();
+}
+
+// ── Settings ───────────────────────────────────────────────
+
+let configQueue = Promise.resolve();
+
+/**
+ * Changes the config and saves it. Changes run one after another, each on the
+ * latest state, so two of them never overwrite each other. Resolves to `false`
+ * if the backend rejected the result.
+ */
+function updateConfig(change) {
+  const run = configQueue.then(async () => {
+    const config = structuredClone(state.config);
+    change(config);
+    try {
+      const warning = await backend.invoke("save_config", { config });
+      state.config = config;
+      configureSounds(config.ui);
+      if (warning) toast(warning, "error");
+      return true;
+    } catch (error) {
+      toast(humanizeError(error).text, "error");
+      return false;
+    }
+  });
+  configQueue = run;
+  return run;
+}
+
+/** The hotkeys the settings offer, in order. */
+const HOTKEYS = [
+  { id: "pushToTalk", title: "Push-to-Talk", text: "Gedrückt halten, um zu sprechen." },
+  { id: "toggleMic", title: "Mikrofon an/aus", text: "Schaltet dein Mikrofon stumm oder wieder ein." },
+  { id: "toggleSound", title: "Ton an/aus", text: "Du hörst niemanden und bist selbst stumm." },
+  { id: "toggleAway", title: "Abwesend", text: "Markiert dich als abwesend oder wieder da." },
+];
+
+const getBinding = (draft, id) => (id === "pushToTalk" ? draft.audio.pttKey : draft.hotkeys[id]) ?? null;
+function setBinding(draft, id, value) {
+  if (id === "pushToTalk") draft.audio.pttKey = value;
+  else draft.hotkeys[id] = value;
+}
+
+async function openSettings(page = "audio") {
   closeMenu();
   closeModal();
   const devices = (await call("list_devices")) ?? { inputs: [], outputs: [] };
   const draft = structuredClone(state.config);
   const a = draft.audio;
-  let listening = false;
+  const hook = state.platform.hookHotkeys;
+  /** The hotkey being recorded, if any. */
+  let capturing = null;
+  /** The modifier pressed first while recording inside the window. */
+  let loneModifier = null;
+  // Without a connection the settings open the microphone themselves, so the
+  // meter and the voice-activation threshold can be set up beforehand.
+  const micTest = state.status !== "connected";
+  if (micTest) backend.invoke("start_mic_test").catch(() => {});
 
   const deviceOptions = (list, selected) => {
     const known = list.some((d) => d.id === selected);
@@ -766,114 +1148,278 @@ async function openSettings() {
   };
   const pct = (v) => `${Math.round(v * 100)} %`;
 
-  const render = () => {
-    $("modal-root").innerHTML = `
-      <div class="scrim" data-action="modal-dismiss">
-        <div class="modal" role="dialog" aria-modal="true" aria-label="Einstellungen">
-          <div class="modal-head"><h3>Einstellungen</h3><button class="icon-btn" data-action="modal-close" aria-label="Schließen">${icon("x")}</button></div>
-          <div class="modal-body">
-            <div class="section">Geräte</div>
-            <div class="grid2">
-              <label class="field"><span>Mikrofon</span><select class="select" data-set="inputDevice">${deviceOptions(devices.inputs, a.inputDevice)}</select></label>
-              <label class="field"><span>Ausgabe</span><select class="select" data-set="outputDevice">${deviceOptions(devices.outputs, a.outputDevice)}</select></label>
-            </div>
-
-            <div class="section">Wann du zu hören bist</div>
-            <div class="seg" role="radiogroup">
-              ${[["voiceActivity", "Sprachaktivierung"], ["pushToTalk", "Push-to-Talk"], ["continuous", "Immer"]].map(([mode, label]) =>
-                `<button role="radio" aria-checked="${a.mode === mode}" class="${a.mode === mode ? "active" : ""}" data-mode="${mode}">${label}</button>`).join("")}
-            </div>
-            ${a.mode === "voiceActivity" ? `
-              <div class="slider-row">
-                <label><span>Ab dieser Lautstärke senden</span><output>${pct(Math.sqrt(a.vadThreshold))}</output></label>
-                <div class="vad"><div class="meter"><i></i></div>
-                  <input type="range" min="0" max="100" value="${Math.round(Math.sqrt(a.vadThreshold) * 100)}" data-range="vadThreshold" aria-label="Schwelle der Sprachaktivierung"></div>
-                <small>${state.status === "connected" ? "Sprich normal: der Balken sollte beim Reden über die Marke gehen, in Pausen darunter bleiben." : "Der Pegel wird angezeigt, sobald du verbunden bist."}</small>
-              </div>` : ""}
-            ${a.mode === "pushToTalk" ? `
-              <div class="row" style="margin-top:12px">
-                <div><b>Taste</b><small>Gilt systemweit, solange du verbunden bist.</small></div>
-                <button class="keycap${listening ? " listening" : ""}" data-action="capture-key">${listening ? "Taste drücken …" : esc(keyLabel(a.pttKey))}</button>
-              </div>
-              <div class="note">Die Taste steht anderen Programmen währenddessen nicht zur Verfügung. Nimm eine, die du sonst nicht brauchst, etwa F13 oder Pause.</div>` : ""}
-
-            <div class="section">Klang</div>
-            <div class="row">
-              <div><b>Rauschunterdrückung</b><small>Filtert Lüfter, Tastatur und Hintergrund heraus.</small></div>
-              <button class="switch" role="switch" aria-checked="${a.denoise}" data-action="toggle-denoise" aria-label="Rauschunterdrückung"></button>
-            </div>
-            <div class="slider-row">
-              <label><span>Mikrofonverstärkung</span><output>${pct(a.inputGain)}</output></label>
-              <input type="range" min="0" max="300" step="5" value="${Math.round(a.inputGain * 100)}" style="--fill:${a.inputGain / 3 * 100}%" data-range="inputGain" aria-label="Mikrofonverstärkung">
-            </div>
-            <div class="slider-row">
-              <label><span>Lautstärke der anderen</span><output>${pct(a.masterVolume)}</output></label>
-              <input type="range" min="0" max="200" step="5" value="${Math.round(a.masterVolume * 100)}" style="--fill:${a.masterVolume / 2 * 100}%" data-range="masterVolume" aria-label="Lautstärke der anderen">
-            </div>
-          </div>
+  const keyRow = (hk) => {
+    const value = getBinding(draft, hk.id);
+    const listening = capturing === hk.id;
+    const inactive = hk.id === "pushToTalk" && a.mode !== "pushToTalk";
+    return `
+      <div class="row hk-row${inactive ? " inactive" : ""}">
+        <div><b>${esc(hk.title)}</b><small>${inactive ? `Wirkt, sobald du oben „Push-to-Talk“ wählst.` : esc(hk.text)}</small></div>
+        <div class="hk-keys">
+          <button class="keycap${listening ? " listening" : ""}${value ? "" : " empty"}" data-action="capture" data-hk="${hk.id}">${listening ? "Taste drücken …" : esc(value ? keyLabel(value) : "Festlegen")}</button>
+          ${value && !listening ? `<button class="icon-btn clear-key" data-action="clear-key" data-hk="${hk.id}" title="Entfernen" aria-label="${esc(hk.title)}: Taste entfernen">${icon("x")}</button>` : `<span class="clear-key"></span>`}
         </div>
       </div>`;
   };
 
+  const audioPage = () => `
+    <div class="section">Geräte</div>
+    <div class="grid2">
+      <label class="field"><span>Mikrofon</span><select class="select" data-set="inputDevice">${deviceOptions(devices.inputs, a.inputDevice)}</select></label>
+      <label class="field"><span>Ausgabe</span><select class="select" data-set="outputDevice">${deviceOptions(devices.outputs, a.outputDevice)}</select></label>
+    </div>
+
+    <div class="section">Wann du zu hören bist</div>
+    <div class="seg" role="radiogroup">
+      ${[["voiceActivity", "Sprachaktivierung"], ["pushToTalk", "Push-to-Talk"], ["continuous", "Immer"]].map(([mode, label]) =>
+        `<button role="radio" aria-checked="${a.mode === mode}" class="${a.mode === mode ? "active" : ""}" data-mode="${mode}">${label}</button>`).join("")}
+    </div>
+    ${a.mode === "voiceActivity" ? `
+      <div class="slider-row">
+        <label><span>Ab dieser Lautstärke senden</span><output>${pct(Math.sqrt(a.vadThreshold))}</output></label>
+        <div class="vad"><div class="meter"><i></i></div>
+          <input type="range" min="0" max="100" value="${Math.round(Math.sqrt(a.vadThreshold) * 100)}" data-range="vadThreshold" aria-label="Schwelle der Sprachaktivierung"></div>
+        <small>Sprich normal: Der Balken wird grün, sobald du gesendet wirst. In Pausen sollte er grau bleiben.</small>
+      </div>` : `
+      <div class="slider-row">
+        <label><span>Pegel</span></label>
+        <div class="meter big"><i></i></div>
+      </div>`}
+    ${a.mode === "pushToTalk" ? keyRow(HOTKEYS[0]) : ""}
+
+    <div class="section">Klang</div>
+    <div class="row">
+      <div><b>Rauschunterdrückung</b><small>Filtert Lüfter, Tastatur und Hintergrund heraus.</small></div>
+      <button class="switch" role="switch" aria-checked="${a.denoise}" data-action="toggle-denoise" aria-label="Rauschunterdrückung"></button>
+    </div>
+    <div class="slider-row">
+      <label><span>Mikrofonverstärkung</span><output>${pct(a.inputGain)}</output></label>
+      <input type="range" min="0" max="300" step="5" value="${Math.round(a.inputGain * 100)}" style="--fill:${a.inputGain / 3 * 100}%" data-range="inputGain" aria-label="Mikrofonverstärkung">
+    </div>
+    <div class="slider-row">
+      <label><span>Lautstärke der anderen</span><output>${pct(a.masterVolume)}</output></label>
+      <input type="range" min="0" max="200" step="5" value="${Math.round(a.masterVolume * 100)}" style="--fill:${a.masterVolume / 2 * 100}%" data-range="masterVolume" aria-label="Lautstärke der anderen">
+    </div>`;
+
+  const hotkeyPage = () => `
+    <div class="section">Überall, auch im Spiel</div>
+    ${HOTKEYS.map(keyRow).join("")}
+    <div class="note">${hook
+      ? "Klick auf ein Feld und drück die Taste oder Kombination – Maustasten 3 bis 5 gehen auch. Esc bricht ab, Entf entfernt die Belegung. Andere Programme bekommen die Taste weiterhin mit."
+      : "Klick auf ein Feld und drück die Taste oder Kombination. Esc bricht ab, Entf entfernt die Belegung. Die Tasten gelten, solange du verbunden bist."}</div>
+    <div class="section">Im Nachhall-Fenster</div>
+    <div class="shortcut-list">
+      <div><span>Mikrofon an/aus</span><kbd>Strg + M</kbd></div>
+      <div><span>Ton an/aus</span><kbd>Strg + Umschalt + M</kbd></div>
+      <div><span>Einstellungen</span><kbd>Strg + ,</kbd></div>
+      <div><span>Channel oder Person suchen</span><kbd>Strg + F</kbd></div>
+      <div><span>Chat schreiben</span><kbd>Strg + Enter</kbd></div>
+    </div>`;
+
+  const generalPage = () => {
+    const last = draft.ui.lastServer;
+    return `
+    <div class="section">Start</div>
+    <div class="row">
+      <div><b>Automatisch verbinden</b><small>${last ? `Beim Start direkt zu ${esc(last.address)}${last.channel ? ` (${esc(last.channel)})` : ""}.` : "Beim Start direkt zum zuletzt genutzten Server."}</small></div>
+      <button class="switch" role="switch" aria-checked="${draft.ui.autoConnect}" data-action="toggle-autoconnect" aria-label="Automatisch verbinden"></button>
+    </div>
+    <div class="section">Töne</div>
+    <div class="row">
+      <div><b>Hinweistöne</b><small>Wenn jemand kommt oder geht, dich anstupst oder anschreibt, und beim Stummschalten.</small></div>
+      <button class="switch" role="switch" aria-checked="${draft.ui.sounds}" data-action="toggle-sounds" aria-label="Hinweistöne"></button>
+    </div>
+    ${draft.ui.sounds ? `
+    <div class="slider-row">
+      <label><span>Lautstärke der Töne</span><output>${pct(draft.ui.soundVolume)}</output></label>
+      <input type="range" min="0" max="100" step="5" value="${Math.round(draft.ui.soundVolume * 100)}" style="--fill:${draft.ui.soundVolume * 100}%" data-range="soundVolume" aria-label="Lautstärke der Töne">
+    </div>
+    <div class="sound-test">
+      ${[["join", "Kommt"], ["leave", "Geht"], ["poke", "Anstupser"], ["message", "Nachricht"], ["micOff", "Stumm"]].map(([s, label]) =>
+        `<button class="btn small" data-sound="${s}">${icon("sound")} ${label}</button>`).join("")}
+    </div>` : ""}
+    <div class="section">Über</div>
+    <div class="about">${versionLine() || "Nachhall"}</div>`;
+  };
+
+  const pages = [["audio", "Audio", "sliders"], ["hotkeys", "Tastenkürzel", "keyboard"], ["general", "Allgemein", "settings"]];
+  let shownPage = null;
+  const render = () => {
+    const tabs = pages.map(([id, label, ic]) => `<button role="tab" aria-selected="${page === id}" class="${page === id ? "active" : ""}" data-page="${id}">${icon(ic)} ${label}</button>`).join("");
+    const body = page === "audio" ? audioPage() : page === "hotkeys" ? hotkeyPage() : generalPage();
+    const modal = $("modal-root").querySelector(".modal.settings");
+    if (!modal) {
+      $("modal-root").innerHTML = `
+        <div class="scrim" data-action="modal-dismiss">
+          <div class="modal settings" role="dialog" aria-modal="true" aria-label="Einstellungen">
+            <div class="modal-head"><h3>Einstellungen</h3><button class="icon-btn" data-action="modal-close" aria-label="Schließen">${icon("x")}</button></div>
+            <nav class="settings-tabs" role="tablist">${tabs}</nav>
+            <div class="modal-body">${body}</div>
+          </div>
+        </div>`;
+    } else {
+      // Only the content changes, so the dialog does not replay its entrance.
+      const box = modal.querySelector(".modal-body");
+      const scroll = shownPage === page ? box.scrollTop : 0;
+      modal.querySelector(".settings-tabs").innerHTML = tabs;
+      box.innerHTML = body;
+      box.scrollTop = scroll;
+    }
+    shownPage = page;
+  };
+
+  // Settings only change their own parts of the config, so a save from
+  // elsewhere (e.g. the last server) is never overwritten.
   const commit = async () => {
-    await saveConfig(structuredClone(draft));
+    const snapshot = structuredClone(draft);
+    await updateConfig((config) => {
+      config.audio = snapshot.audio;
+      config.hotkeys = snapshot.hotkeys;
+      config.ui.sounds = snapshot.ui.sounds;
+      config.ui.soundVolume = snapshot.ui.soundVolume;
+      config.ui.autoConnect = snapshot.ui.autoConnect;
+    });
     if ($("app").dataset.view === "session") renderSelf();
+    else renderMutes();
+  };
+
+  /** Stores a recorded key, taking it away from any other action that had it. */
+  const finishCapture = (result) => {
+    const id = capturing;
+    capturing = null;
+    loneModifier = null;
+    if (!id) return;
+    if (result.result === "bound") {
+      const other = HOTKEYS.find((hk) => hk.id !== id && getBinding(draft, hk.id) === result.binding);
+      if (other) {
+        setBinding(draft, other.id, null);
+        toast(`${keyLabel(result.binding)} war für „${other.title}“ belegt und gilt jetzt hier.`);
+      }
+      setBinding(draft, id, result.binding);
+    } else if (result.result === "cleared") {
+      setBinding(draft, id, null);
+    }
+    render();
+    if (result.result !== "cancelled") commit();
+  };
+
+  const startCapture = async (id) => {
+    if (capturing) {
+      const same = capturing === id;
+      if (hook) backend.invoke("cancel_hotkey_capture").catch(() => {});
+      capturing = null;
+      render();
+      if (same) return;
+    }
+    capturing = id;
+    render();
+    if (!hook) return; // The window's key handler records instead.
+    let result;
+    try {
+      result = await backend.invoke("capture_hotkey");
+    } catch {
+      result = { result: "cancelled" };
+    }
+    if (capturing === id) finishCapture(result);
   };
 
   const onKey = (e) => {
-    if (!listening) return;
+    if (!capturing) return;
+    // While recording, keys belong to the recorder: Esc must not close the dialog.
     e.preventDefault();
     e.stopPropagation();
-    listening = false;
-    if (e.code === "Backspace" || e.code === "Delete") a.pttKey = null;
-    else if (e.code !== "Escape" && !isReservedKey(e.code)) a.pttKey = e.code;
-    render();
-    commit();
+    if (hook || e.repeat) return;
+    if (isModifierCode(e.code)) {
+      loneModifier ??= e.code;
+      return;
+    }
+    const plain = !e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey;
+    if (plain && e.code === "Escape") finishCapture({ result: "cancelled" });
+    else if (plain && (e.code === "Backspace" || e.code === "Delete")) finishCapture({ result: "cleared" });
+    else finishCapture({ result: "bound", binding: bindingFromEvent(e) });
+  };
+  const onKeyUp = (e) => {
+    if (!capturing || hook) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (loneModifier === e.code) finishCapture({ result: "bound", binding: e.code });
   };
   const onClick = (e) => {
-    const mode = e.target.closest("[data-mode]")?.dataset.mode;
-    if (mode) {
+    const target = e.target;
+    const pageId = target.closest("[data-page]")?.dataset.page;
+    const mode = target.closest("[data-mode]")?.dataset.mode;
+    const sound = target.closest("[data-sound]")?.dataset.sound;
+    const action = target.closest("[data-action]")?.dataset.action;
+    if (pageId && pageId !== page) {
+      if (capturing) startCapture(capturing);
+      page = pageId;
+      render();
+    } else if (mode) {
       a.mode = mode;
       render();
       commit();
-    } else if (e.target.closest('[data-action="toggle-denoise"]')) {
+    } else if (sound) {
+      play(sound, { force: true });
+    } else if (action === "toggle-denoise") {
       a.denoise = !a.denoise;
       render();
       commit();
-    } else if (e.target.closest('[data-action="capture-key"]')) {
-      listening = !listening;
+    } else if (action === "toggle-sounds") {
+      draft.ui.sounds = !draft.ui.sounds;
       render();
+      commit();
+    } else if (action === "toggle-autoconnect") {
+      draft.ui.autoConnect = !draft.ui.autoConnect;
+      render();
+      commit();
+    } else if (action === "capture") {
+      startCapture(target.closest("[data-hk]").dataset.hk);
+    } else if (action === "clear-key") {
+      setBinding(draft, target.closest("[data-hk]").dataset.hk, null);
+      render();
+      commit();
     }
   };
   const readRange = (el) => {
+    const key = el.dataset.range;
     const v = Number(el.value) / 100;
+    if (key === "soundVolume") draft.ui.soundVolume = v;
     // The threshold slider is perceptual (square-root scale), like the meter.
-    a[el.dataset.range] = el.dataset.range === "vadThreshold" ? v * v : v;
+    else a[key] = key === "vadThreshold" ? v * v : v;
     el.style.setProperty("--fill", `${(Number(el.value) / Number(el.max)) * 100}%`);
     el.closest(".slider-row").querySelector("output").textContent = pct(v);
   };
   const onInput = (e) => {
     if (!e.target.dataset?.range) return;
     readRange(e.target);
-    backend.invoke("preview_audio", { audio: a }).catch(() => {});
+    if (e.target.dataset.range !== "soundVolume") backend.invoke("preview_audio", { audio: a }).catch(() => {});
   };
   const onChange = (e) => {
     if (e.target.dataset?.set) a[e.target.dataset.set] = e.target.value || null;
-    else if (e.target.dataset?.range) readRange(e.target);
-    else return;
+    else if (e.target.dataset?.range) {
+      readRange(e.target);
+      if (e.target.dataset.range === "soundVolume") {
+        configureSounds(draft.ui);
+        play("join", { force: true });
+      }
+    } else return;
     commit();
   };
 
   const root = $("modal-root");
   window.addEventListener("keydown", onKey, true);
+  window.addEventListener("keyup", onKeyUp, true);
   root.addEventListener("click", onClick);
   root.addEventListener("input", onInput);
   root.addEventListener("change", onChange);
   modalCleanup = () => {
     window.removeEventListener("keydown", onKey, true);
+    window.removeEventListener("keyup", onKeyUp, true);
     root.removeEventListener("click", onClick);
     root.removeEventListener("input", onInput);
     root.removeEventListener("change", onChange);
+    if (capturing && hook) backend.invoke("cancel_hotkey_capture").catch(() => {});
+    if (micTest) backend.invoke("stop_mic_test").catch(() => {});
     // Drop any slider preview that was never committed.
     backend.invoke("preview_audio", { audio: state.config.audio }).catch(() => {});
   };
@@ -912,19 +1458,19 @@ const actions = {
     if (state.activeConv === el.dataset.id) state.activeConv = "channel";
     renderChat();
   },
+  "open-link": (el) => openLink(el.dataset.url),
+  "copy-invite": () => copyInvite(),
+  "menu-invite": (el) => {
+    closeMenu();
+    copyInvite(Number(el.dataset.id));
+  },
   bookmark: (el) => {
     const b = state.config.bookmarks.find((x) => x.id === el.dataset.id);
-    if (!b || state.status === "connecting") return;
-    readForm();
-    state.form.address = b.address;
-    state.form.nickname = b.nickname || state.form.nickname || state.config.nickname;
-    connect({ address: b.address, nickname: state.form.nickname, password: state.form.password, channel: b.channel });
+    if (b && state.status !== "connecting") connectBookmark(b);
   },
-  "bookmark-del": async (el) => {
-    readForm();
-    await saveConfig({ ...state.config, bookmarks: state.config.bookmarks.filter((b) => b.id !== el.dataset.id) });
-    renderConnect();
-  },
+  "bookmark-new": () => editBookmark(),
+  "bookmark-edit": (el) => editBookmark(el.dataset.id),
+  "bookmark-del": (el) => deleteBookmark(el.dataset.id),
   "menu-message": () => {
     const c = clientById(menuClient());
     closeMenu();
@@ -955,6 +1501,7 @@ document.addEventListener("click", (e) => {
   // The innermost element with an action wins (e.g. the delete button inside a bookmark).
   const el = e.target.closest("[data-action]");
   if (!el) return;
+  if (el.tagName === "A") e.preventDefault();
   const run = actions[el.dataset.action];
   if (run) {
     e.stopPropagation();
@@ -963,10 +1510,13 @@ document.addEventListener("click", (e) => {
 });
 
 document.addEventListener("contextmenu", (e) => {
-  const el = e.target.closest("[data-client]");
+  const client = e.target.closest("[data-client]");
+  const channel = e.target.closest(".ch[data-id]");
   // Outside of text fields the browser's own menu has nothing useful to offer.
   if (!e.target.closest("input, .messages")) e.preventDefault();
-  if (el) openClientMenu(Number(el.dataset.client), el);
+  const at = { x: e.clientX, y: e.clientY };
+  if (client) openClientMenu(Number(client.dataset.client), client, at);
+  else if (channel && state.snap) openChannelMenu(Number(channel.dataset.id), channel, at);
 });
 
 document.addEventListener("submit", (e) => {
@@ -1008,6 +1558,12 @@ function setPtt(down) {
   backend.invoke("set_ptt", { down }).catch(() => {});
 }
 
+/** With the system-wide hook, bound keys are handled there, also while the window has focus. */
+function handledByHook(e) {
+  if (!state.platform.hookHotkeys || !state.config) return false;
+  return ["pushToTalk", "toggleMic", "toggleSound", "toggleAway"].some((id) => bindingMatches(hotkeyFor(id), e));
+}
+
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
     if ($("menu-root").firstElementChild) closeMenu();
@@ -1015,9 +1571,26 @@ document.addEventListener("keydown", (e) => {
     return;
   }
   if (e.key === "Enter" && e.target.matches?.('.bm[role="button"]')) return void e.target.click();
+  if (handledByHook(e)) return;
+
+  // Earlier messages in the composer, like a shell history.
+  if (e.target.id === "composer-input" && (e.key === "ArrowUp" || e.key === "ArrowDown") && sent.length) {
+    const input = e.target;
+    if (e.key === "ArrowUp" && (input.value === "" || sentIndex >= 0)) {
+      e.preventDefault();
+      sentIndex = sentIndex < 0 ? sent.length - 1 : Math.max(0, sentIndex - 1);
+      input.value = sent[sentIndex];
+    } else if (e.key === "ArrowDown" && sentIndex >= 0) {
+      e.preventDefault();
+      sentIndex += 1;
+      input.value = sentIndex < sent.length ? sent[sentIndex] : "";
+      if (sentIndex >= sent.length) sentIndex = -1;
+    }
+    return;
+  }
 
   const mod = e.metaKey || e.ctrlKey;
-  if (mod && e.code === "KeyM" && state.status === "connected") {
+  if (mod && !e.altKey && e.code === "KeyM") {
     e.preventDefault();
     return void (e.shiftKey ? toggleSound() : toggleMic());
   }
@@ -1025,33 +1598,74 @@ document.addEventListener("keydown", (e) => {
     e.preventDefault();
     return void openSettings();
   }
+  if (mod && e.code === "KeyF" && state.status === "connected") {
+    e.preventDefault();
+    return void $("filter").focus();
+  }
+  if (mod && e.code === "Enter" && state.status === "connected" && !$("modal-root").firstElementChild) {
+    e.preventDefault();
+    return void $("composer-input").focus();
+  }
 
-  // Push-to-talk while the window has focus. The global shortcut covers the rest.
+  // Push-to-talk while the window has focus (systems without the hook).
   const audio = state.config?.audio;
-  if (audio?.mode === "pushToTalk" && e.code === audio.pttKey && !isTyping(e.target) && state.status === "connected") {
+  if (audio?.mode === "pushToTalk" && bindingMatches(audio.pttKey, e) && !isTyping(e.target) && state.status === "connected") {
     e.preventDefault();
     if (!e.repeat) setPtt(true);
   }
 });
 
 document.addEventListener("keyup", (e) => {
-  if (e.code === state.config?.audio.pttKey) setPtt(false);
+  const key = state.config?.audio.pttKey;
+  if (!state.platform.hookHotkeys && key && key.split("+").pop() === e.code) setPtt(false);
 });
-// Never keep transmitting because the key-up went to another window.
-window.addEventListener("blur", () => setPtt(false));
+
+window.addEventListener("blur", () => {
+  // Never keep transmitting because the key-up went to another window.
+  if (!state.platform.hookHotkeys) setPtt(false);
+});
+
+window.addEventListener("focus", () => {
+  if (state.unseen) {
+    state.unseen = 0;
+    updateTitle();
+  }
+});
 
 // ── Start ──────────────────────────────────────────────────
 
+/** Connects to the last server if the user asked for that. */
+async function autoConnect() {
+  const last = state.config.ui.lastServer;
+  if (!state.config.ui.autoConnect || !last?.address) return;
+  const bookmark = state.config.bookmarks.find((b) => b.id === last.bookmarkId);
+  const password = bookmark?.hasPassword ? (await call("bookmark_password", { id: bookmark.id })) ?? "" : "";
+  await connect({
+    address: last.address,
+    nickname: bookmark?.nickname || state.config.nickname,
+    password,
+    channel: last.channel ?? bookmark?.channel ?? null,
+    bookmarkId: bookmark?.id ?? null,
+  });
+}
+
 async function start() {
-  state.platform = (await call("platform")) ?? state.platform;
+  state.platform = { ...state.platform, ...((await call("platform")) ?? {}) };
   state.config = await backend.invoke("load_config");
+  configureSounds(state.config.ui);
   state.form.nickname = state.config.nickname;
+  state.form.address = state.config.ui.lastServer?.address ?? "";
 
   const { os, customFrame } = state.platform;
   document.body.classList.toggle("mac", os === "macos" && customFrame);
   $("wincontrols").hidden = !(customFrame && os !== "macos" && backend.window);
 
+  // Key labels follow the actual keyboard layout where the browser tells it.
+  navigator.keyboard?.getLayoutMap?.().then(setKeyboardLayout).catch(() => {});
+
   await backend.listen(onEngine);
+  await backend.listenLocal?.(onLocalState);
+  await backend.listenHotkey?.(onHotkey);
   if (backend.listenUpdate) {
     await backend.listenUpdate(onUpdate);
     state.update = (await call("update_status")) ?? state.update;
@@ -1063,6 +1677,8 @@ async function start() {
   // `?demo` in a browser jumps straight into the mock server.
   if (backend.isMock && new URLSearchParams(location.search).has("demo")) {
     connect({ address: "ts.feierabend.example", nickname: state.config.nickname });
+  } else {
+    autoConnect();
   }
 }
 

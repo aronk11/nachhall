@@ -11,12 +11,26 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 nachhall-core = { path = "../crates/core" }
 tauri = { version = "2", features = [] }
-tauri-plugin-global-shortcut = "2"
 tauri-plugin-updater = "2"
+tauri-plugin-window-state = "2"
+tauri-plugin-opener = "2"
+keyring = { version = "3", features = ["windows-native", "apple-native", "linux-native"] }
+tokio = { version = "1", features = ["sync"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tracing = "0.1"
 tracing-subscriber = "0.3"
+
+# Windows watches input with a low-level hook; elsewhere global shortcuts are used.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_System_LibraryLoader",
+  "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(not(windows))'.dependencies]
+tauri-plugin-global-shortcut = "2"
 
 [features]
 # Set by the Tauri CLI for release bundles.

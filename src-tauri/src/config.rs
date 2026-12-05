@@ -17,6 +17,43 @@ pub struct Bookmark {
 	pub nickname: Option<String>,
 	#[serde(default)]
 	pub channel: Option<String>,
+	/// The server password sits in the system's credential store under the bookmark id.
+	#[serde(default)]
+	pub has_password: bool,
+}
+
+/// Global hotkeys besides push-to-talk (which lives in [`AudioConfig::ptt_key`]).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct HotkeyConfig {
+	pub toggle_mic: Option<String>,
+	pub toggle_sound: Option<String>,
+	pub toggle_away: Option<String>,
+}
+
+/// The server to reconnect to on the next start.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LastServer {
+	pub address: String,
+	#[serde(default)]
+	pub channel: Option<String>,
+	#[serde(default)]
+	pub bookmark_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct UiConfig {
+	/// Short sounds for joins, leaves, pokes, messages and mute changes.
+	pub sounds: bool,
+	pub sound_volume: f32,
+	pub auto_connect: bool,
+	pub last_server: Option<LastServer>,
+}
+
+impl Default for UiConfig {
+	fn default() -> Self { Self { sounds: true, sound_volume: 0.5, auto_connect: false, last_server: None } }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -65,6 +102,8 @@ pub struct AppConfig {
 	pub nickname: String,
 	pub bookmarks: Vec<Bookmark>,
 	pub audio: AudioConfig,
+	pub hotkeys: HotkeyConfig,
+	pub ui: UiConfig,
 }
 
 impl Default for AppConfig {
@@ -74,7 +113,13 @@ impl Default for AppConfig {
 			.ok()
 			.filter(|n| n.chars().count() >= 3)
 			.unwrap_or_else(|| "Nachhall".into());
-		Self { nickname, bookmarks: Vec::new(), audio: AudioConfig::default() }
+		Self {
+			nickname,
+			bookmarks: Vec::new(),
+			audio: AudioConfig::default(),
+			hotkeys: HotkeyConfig::default(),
+			ui: UiConfig::default(),
+		}
 	}
 }
 
@@ -139,7 +184,10 @@ mod tests {
 			address: "ts.example.org".into(),
 			nickname: None,
 			channel: Some("Lobby".into()),
+			has_password: true,
 		});
+		config.hotkeys.toggle_mic = Some("Ctrl+Shift+KeyM".into());
+		config.ui.auto_connect = true;
 		config.save(&path).unwrap();
 		assert_eq!(AppConfig::load(&path), config);
 
@@ -149,6 +197,8 @@ mod tests {
 		assert_eq!(partial.nickname, "Aron");
 		assert_eq!(partial.audio.mode, TransmitMode::PushToTalk);
 		assert!(partial.audio.denoise);
+		assert!(partial.ui.sounds);
+		assert_eq!(partial.hotkeys, HotkeyConfig::default());
 
 		fs::write(&path, "{ broken").unwrap();
 		assert_eq!(AppConfig::load(&path), AppConfig::default());

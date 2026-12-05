@@ -2,21 +2,26 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod config;
+mod hotkeys;
+mod secrets;
 mod updater;
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
+use nachhall_core::audio::capture::{Capture, CaptureMsg};
 use nachhall_core::{
 	AudioSettings, ChatTarget, Command, ConnState, ConnectConfig, DeviceList, Session, TransmitMode,
 	UiEvent,
 };
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder};
-use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
+use tauri_plugin_opener::OpenerExt;
 
 use config::AppConfig;
+use hotkeys::{Action, Captured, Hotkeys};
 
 struct AppState {
 	settings: Arc<AudioSettings>,
@@ -26,6 +31,9 @@ struct AppState {
 	config: Mutex<AppConfig>,
 	dir: PathBuf,
 	custom_frame: bool,
+	hotkeys: Hotkeys,
+	/// Set while the settings show a live microphone level without a connection.
+	mic_test: Mutex<Option<Arc<AtomicBool>>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> { m.lock().unwrap_or_else(|e| e.into_inner()) }
@@ -37,6 +45,18 @@ impl AppState {
 			_ => Err("Nicht verbunden.".into()),
 		}
 	}
+
+	fn connected(&self) -> bool { lock(&self.session).as_ref().is_some_and(Session::is_running) }
+
+	fn set_mic_muted(&self, muted: bool) {
+		self.settings.set_mic_muted(muted);
+		let _ = self.send(Command::SetMicMuted(muted));
+	}
+
+	fn set_sound_muted(&self, muted: bool) {
+		self.settings.set_sound_muted(muted);
+		let _ = self.send(Command::SetSoundMuted(muted));
+	}
 }
 
 /// What the UI receives on the `engine` event.
@@ -46,26 +66,68 @@ struct Envelope {
 	event: UiEvent,
 }
 
-/// Registers the global push-to-talk key while it is needed and releases it
-/// otherwise. A global shortcut swallows the key for every other program, so
-/// it is only held while connected in push-to-talk mode.
-fn sync_ptt(app: &AppHandle) -> Result<(), String> {
-	let state = app.state::<AppState>();
-	let shortcuts = app.global_shortcut();
-	shortcuts.unregister_all().map_err(|e| e.to_string())?;
-	state.settings.set_ptt_down(false);
+/// Mute state after a hotkey changed it, on the `local-state` event.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LocalState {
+	mic_muted: bool,
+	sound_muted: bool,
+	/// What changed, so the UI can play the matching sound.
+	changed: &'static str,
+}
 
-	let connected = lock(&state.session).as_ref().is_some_and(Session::is_running);
-	let audio = lock(&state.config).audio.clone();
-	if !connected || audio.mode != TransmitMode::PushToTalk {
-		return Ok(());
+/// Hands the current bindings to the hotkey engine. Returns warnings for
+/// bindings that could not be set up.
+///
+/// The Windows hook only watches input, so its bindings stay active all the
+/// time (muting works before connecting, too). The fallback reserves keys
+/// system-wide and is therefore only armed while connected.
+fn sync_hotkeys(app: &AppHandle) -> Option<String> {
+	let state = app.state::<AppState>();
+	state.settings.set_ptt_down(false);
+	let config = lock(&state.config).clone();
+	let armed = cfg!(windows) || state.connected();
+	let mut list = Vec::new();
+	if armed {
+		if config.audio.mode == TransmitMode::PushToTalk {
+			list.extend(config.audio.ptt_key.clone().map(|k| (Action::PushToTalk, k)));
+		}
+		let h = &config.hotkeys;
+		list.extend(h.toggle_mic.clone().map(|k| (Action::ToggleMic, k)));
+		list.extend(h.toggle_sound.clone().map(|k| (Action::ToggleSound, k)));
+		list.extend(h.toggle_away.clone().map(|k| (Action::ToggleAway, k)));
 	}
-	let Some(key) = audio.ptt_key.filter(|k| !k.is_empty()) else { return Ok(()) };
-	let shortcut: Shortcut =
-		key.parse().map_err(|_| format!("Die Taste „{key}“ kann nicht global belegt werden."))?;
-	shortcuts.register(shortcut).map_err(|e| {
-		format!("Die Taste „{key}“ konnte nicht global registriert werden ({e}). Push-to-Talk funktioniert, solange das Fenster im Vordergrund ist.")
-	})
+	list.retain(|(_, k)| !k.is_empty());
+	let warnings = state.hotkeys.set_bindings(list);
+	(!warnings.is_empty()).then(|| warnings.join(" "))
+}
+
+fn on_hotkey(app: &AppHandle, action: Action, pressed: bool) {
+	let state = app.state::<AppState>();
+	let changed = match action {
+		Action::PushToTalk => {
+			state.settings.set_ptt_down(pressed);
+			return;
+		}
+		_ if !pressed => return,
+		Action::ToggleMic => {
+			state.set_mic_muted(!state.settings.mic_muted());
+			"mic"
+		}
+		Action::ToggleSound => {
+			state.set_sound_muted(!state.settings.sound_muted());
+			"sound"
+		}
+		Action::ToggleAway => {
+			// Away lives on the server; the UI knows whether we are and toggles it.
+			let _ = app.emit("hotkey", action);
+			return;
+		}
+	};
+	let _ = app.emit(
+		"local-state",
+		LocalState { mic_muted: state.settings.mic_muted(), sound_muted: state.settings.sound_muted(), changed },
+	);
 }
 
 #[derive(Serialize)]
@@ -74,6 +136,8 @@ struct Platform {
 	os: &'static str,
 	custom_frame: bool,
 	version: &'static str,
+	/// Hotkeys can be recorded system-wide, mouse buttons included.
+	hook_hotkeys: bool,
 }
 
 #[tauri::command]
@@ -82,6 +146,7 @@ fn platform(state: State<AppState>) -> Platform {
 		os: std::env::consts::OS,
 		custom_frame: state.custom_frame,
 		version: env!("CARGO_PKG_VERSION"),
+		hook_hotkeys: state.hotkeys.supports_capture(),
 	}
 }
 
@@ -89,7 +154,7 @@ fn platform(state: State<AppState>) -> Platform {
 fn load_config(state: State<AppState>) -> AppConfig { lock(&state.config).clone() }
 
 /// Stores the config and applies it to the running engine. Returns a warning
-/// if everything was saved but the push-to-talk key could not be registered.
+/// if everything was saved but a hotkey could not be set up.
 #[tauri::command]
 fn save_config(app: AppHandle, state: State<AppState>, config: AppConfig) -> Result<Option<String>, String> {
 	config::validate_nickname(&config.nickname)?;
@@ -99,10 +164,18 @@ fn save_config(app: AppHandle, state: State<AppState>, config: AppConfig) -> Res
 		input: config.audio.input_device.clone(),
 		output: config.audio.output_device.clone(),
 	};
-	*lock(&state.config) = config;
+	let previous = std::mem::replace(&mut *lock(&state.config), config.clone());
+	// Passwords of deleted bookmarks go, too.
+	for old in previous.bookmarks.iter().filter(|o| !config.bookmarks.iter().any(|b| b.id == o.id)) {
+		secrets::delete(&old.id);
+	}
 	// Not being connected is fine here; the devices are used on the next connect.
 	let _ = state.send(devices);
-	Ok(sync_ptt(&app).err())
+	if previous.audio.input_device != config.audio.input_device && lock(&state.mic_test).is_some() {
+		stop_mic_test(state.clone());
+		start_mic_test(app.clone(), state.clone());
+	}
+	Ok(sync_hotkeys(&app))
 }
 
 #[tauri::command]
@@ -122,6 +195,8 @@ fn connect(app: AppHandle, state: State<AppState>, mut config: ConnectConfig) ->
 		config.input_device = app_config.audio.input_device.clone();
 		config.output_device = app_config.audio.output_device.clone();
 	}
+	// The session opens the microphone itself.
+	stop_mic_test(state.clone());
 
 	let generation = state.generation.fetch_add(1, Ordering::SeqCst) + 1;
 	let handle = app.clone();
@@ -133,7 +208,7 @@ fn connect(app: AppHandle, state: State<AppState>, mut config: ConnectConfig) ->
 			// Only clean up if no newer connection has replaced this one.
 			if state.generation.load(Ordering::SeqCst) == generation {
 				lock(&state.session).take();
-				let _ = sync_ptt(&handle);
+				let _ = sync_hotkeys(&handle);
 			}
 		}
 	})
@@ -141,7 +216,7 @@ fn connect(app: AppHandle, state: State<AppState>, mut config: ConnectConfig) ->
 
 	// Replacing the previous session drops it, which disconnects it.
 	*lock(&state.session) = Some(session);
-	if let Err(warning) = sync_ptt(&app) {
+	if let Some(warning) = sync_hotkeys(&app) {
 		let _ = app.emit("engine", Envelope { session: generation, event: UiEvent::Error { message: warning } });
 	}
 	Ok(generation)
@@ -151,7 +226,7 @@ fn connect(app: AppHandle, state: State<AppState>, mut config: ConnectConfig) ->
 fn disconnect(app: AppHandle, state: State<AppState>) {
 	// Dropping the session says goodbye to the server in the background.
 	lock(&state.session).take();
-	let _ = sync_ptt(&app);
+	let _ = sync_hotkeys(&app);
 }
 
 #[tauri::command]
@@ -182,16 +257,10 @@ fn poke(state: State<AppState>, client_id: u16, text: String) -> Result<(), Stri
 
 /// Mute state is local first: it also applies while not connected.
 #[tauri::command]
-fn set_mic_muted(state: State<AppState>, muted: bool) {
-	state.settings.set_mic_muted(muted);
-	let _ = state.send(Command::SetMicMuted(muted));
-}
+fn set_mic_muted(state: State<AppState>, muted: bool) { state.set_mic_muted(muted); }
 
 #[tauri::command]
-fn set_sound_muted(state: State<AppState>, muted: bool) {
-	state.settings.set_sound_muted(muted);
-	let _ = state.send(Command::SetSoundMuted(muted));
-}
+fn set_sound_muted(state: State<AppState>, muted: bool) { state.set_sound_muted(muted); }
 
 #[tauri::command]
 fn set_away(state: State<AppState>, message: Option<String>) -> Result<(), String> {
@@ -209,13 +278,112 @@ fn set_client_volume(state: State<AppState>, client_id: u16, volume: f32) -> Res
 	state.send(Command::SetClientVolume { client_id, volume })
 }
 
-/// Push-to-talk from inside the window (the global shortcut covers the rest).
+/// Push-to-talk from inside the window (for systems without the input hook).
 #[tauri::command]
 fn set_ptt(state: State<AppState>, down: bool) { state.settings.set_ptt_down(down); }
 
 /// Live preview while dragging sliders in the settings; nothing is stored.
 #[tauri::command]
 fn preview_audio(state: State<AppState>, audio: config::AudioConfig) { audio.apply(&state.settings); }
+
+/// Records the next key or mouse button pressed anywhere. Fails on systems
+/// without the input hook; the UI then records inside the window instead.
+#[tauri::command]
+async fn capture_hotkey(app: AppHandle) -> Result<Captured, String> {
+	tauri::async_runtime::spawn_blocking(move || {
+		let state = app.state::<AppState>();
+		if !state.hotkeys.supports_capture() {
+			return Err("unsupported".to_string());
+		}
+		Ok(state.hotkeys.capture(Duration::from_secs(15)))
+	})
+	.await
+	.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn cancel_hotkey_capture(state: State<AppState>) { state.hotkeys.cancel_capture(); }
+
+/// Opens the microphone while the settings are open and nobody is connected,
+/// so the level meter and the voice-activation threshold can be set up.
+#[tauri::command]
+fn start_mic_test(app: AppHandle, state: State<AppState>) {
+	if state.connected() {
+		return;
+	}
+	let mut slot = lock(&state.mic_test);
+	if slot.is_some() {
+		return;
+	}
+	let stop = Arc::new(AtomicBool::new(false));
+	*slot = Some(stop.clone());
+	let settings = state.settings.clone();
+	let device = lock(&state.config).audio.input_device.clone();
+	let handle = app.clone();
+	let _ = std::thread::Builder::new().name("mic-test".into()).spawn(move || {
+		let state = handle.state::<AppState>();
+		let emit = |event: UiEvent| {
+			let session = state.generation.load(Ordering::SeqCst);
+			let _ = handle.emit("engine", Envelope { session, event });
+		};
+		let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+		let _capture = match Capture::start(device.as_deref(), settings, tx) {
+			Ok(c) => c,
+			Err(e) => {
+				emit(UiEvent::Error { message: format!("Microphone: {e}") });
+				return;
+			}
+		};
+		while !stop.load(Ordering::SeqCst) {
+			std::thread::sleep(Duration::from_millis(50));
+			let (mut level, mut transmitting) = (0.0f32, false);
+			while let Ok(msg) = rx.try_recv() {
+				match msg {
+					CaptureMsg::Frame { level: l, transmitting: t, .. } => {
+						level = level.max(l);
+						transmitting = t;
+					}
+					CaptureMsg::Failed(e) => {
+						emit(UiEvent::Error { message: format!("Microphone: {e}") });
+						return;
+					}
+				}
+			}
+			emit(UiEvent::Mic { level, transmitting });
+		}
+	});
+}
+
+#[tauri::command]
+fn stop_mic_test(state: State<AppState>) {
+	if let Some(stop) = lock(&state.mic_test).take() {
+		stop.store(true, Ordering::SeqCst);
+	}
+}
+
+/// Opens a web link from the chat in the default browser.
+#[tauri::command]
+fn open_link(app: AppHandle, url: String) -> Result<(), String> {
+	let url = url.trim();
+	if !(url.starts_with("https://") || url.starts_with("http://")) {
+		return Err("Nur Web-Links können geöffnet werden.".into());
+	}
+	app.opener().open_url(url, None::<&str>).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn bookmark_password(id: String) -> Option<String> { secrets::get(&id) }
+
+#[tauri::command]
+fn set_bookmark_password(id: String, password: Option<String>) -> Result<(), String> {
+	match password.filter(|p| !p.is_empty()) {
+		Some(p) => secrets::set(&id, &p),
+		None => {
+			secrets::delete(&id);
+			Ok(())
+		}
+	}
+}
 
 #[tauri::command]
 fn update_status(app: AppHandle) -> updater::UpdateStatus { updater::status(&app) }
@@ -232,7 +400,6 @@ fn check_update(app: AppHandle) {
 #[tauri::command]
 fn install_update(app: AppHandle, state: State<AppState>) -> Result<(), String> {
 	lock(&state.session).take();
-	let _ = sync_ptt(&app);
 	if updater::install(&app, true)? {
 		app.restart();
 	}
@@ -245,12 +412,16 @@ fn main() {
 	tauri::Builder::default()
 		.plugin(tauri_plugin_updater::Builder::new().build())
 		.manage(updater::UpdateState::default())
+		.plugin(tauri_plugin_opener::init())
+		// Size, position and maximized state survive a restart. The frame is left
+		// alone: that follows NACHHALL_NATIVE_FRAME, not the last session.
 		.plugin(
-			tauri_plugin_global_shortcut::Builder::new()
-				.with_handler(|app, _shortcut, event| {
-					let down = event.state() == ShortcutState::Pressed;
-					app.state::<AppState>().settings.set_ptt_down(down);
-				})
+			tauri_plugin_window_state::Builder::new()
+				.with_state_flags(
+					tauri_plugin_window_state::StateFlags::SIZE
+						| tauri_plugin_window_state::StateFlags::POSITION
+						| tauri_plugin_window_state::StateFlags::MAXIMIZED,
+				)
 				.build(),
 		)
 		.setup(|app| {
@@ -265,6 +436,9 @@ fn main() {
 			let native = std::env::var_os("NACHHALL_NATIVE_FRAME").is_some_and(|v| v != "0");
 			let custom_frame = !native;
 
+			let handle = app.handle().clone();
+			let hotkeys = Hotkeys::start(app.handle(), move |action, pressed| on_hotkey(&handle, action, pressed));
+
 			app.manage(AppState {
 				settings,
 				session: Mutex::new(None),
@@ -272,12 +446,20 @@ fn main() {
 				config: Mutex::new(config),
 				dir,
 				custom_frame,
+				hotkeys,
+				mic_test: Mutex::new(None),
 			});
+			let _ = sync_hotkeys(app.handle());
 
 			let mut window = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
 				.title("Nachhall")
 				.inner_size(1240.0, 800.0)
-				.min_inner_size(940.0, 600.0);
+				.min_inner_size(940.0, 600.0)
+				// Interface sounds (someone joins, a poke) must play without a click first.
+				// The first part repeats Tauri's own defaults, which this replaces.
+				.additional_browser_args(
+					"--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required",
+				);
 			if custom_frame {
 				#[cfg(target_os = "macos")]
 				{
@@ -309,6 +491,13 @@ fn main() {
 			set_client_volume,
 			set_ptt,
 			preview_audio,
+			capture_hotkey,
+			cancel_hotkey_capture,
+			start_mic_test,
+			stop_mic_test,
+			open_link,
+			bookmark_password,
+			set_bookmark_password,
 			update_status,
 			check_update,
 			install_update,

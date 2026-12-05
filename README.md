@@ -24,13 +24,20 @@ bekommt das Update beim Schließen installiert. Von Hand: „Nach Updates suchen
 
 ## Was drin ist
 
-- Verbinden per Adresse, Nickname und Serverpasswort, Lesezeichen
+- Verbinden per Adresse, Nickname und Serverpasswort; Lesezeichen mit gespeichertem Passwort
+  (im System-Schlüsselbund, nicht in der Einstellungsdatei)
+- Auf Wunsch automatisch verbinden beim Start, zurück in den zuletzt genutzten Channel
 - Channel-Baum in Server-Reihenfolge inklusive Spacer, Suche, Beitreten (auch mit Passwort)
 - „Bühne“: die Leute in deinem Channel als Kacheln, wer spricht, leuchtet
 - Sprechen und Hören über Opus, Rauschunterdrückung (RNNoise), Sprachaktivierung, Push-to-Talk oder Dauersenden
+- Globale Tastenkürzel für Push-to-Talk, Mikrofon, Ton und Abwesend, mit Kombinationen und Maustasten 3–5.
+  Unter Windows über einen Eingabe-Hook: geht auch im Spiel und nimmt die Taste niemandem weg
 - Lautstärke pro Person, für sich stummschalten
-- Chat: Channel, Server, privat, Anstupsen
-- Mikrofon/Ton stumm, Abwesend, Nickname ändern
+- Chat: Channel, Server, privat, Anstupsen; klickbare Links, ts3server://-Links verbinden direkt
+- „Einladen“ kopiert einen ts3server://-Link in deinen Channel
+- Hinweistöne (Kommen, Gehen, Anstupser, Nachricht, Stummschalten), Taskleiste blinkt bei Anstupsern
+  und Privatnachrichten, ungelesene Nachrichten im Fenstertitel
+- Mikrofon/Ton stumm (auch vor dem Verbinden), Abwesend, Nickname ändern
 - Automatisches Neuverbinden bei Aussetzern, Ping und Paketverlust in der Titelleiste
 - Die Identität (dein Schlüssel) wird einmal erzeugt und wiederverwendet
 
@@ -99,7 +106,7 @@ Das TeamSpeak-Protokoll selbst kommt von [tsclientlib](https://github.com/ReSpea
 
 ## Was geprüft ist
 
-- 27 automatische Tests: Channel-Reihenfolge, Spacer, Resampler, Sprach-Gate,
+- 29 automatische Tests: Channel-Reihenfolge, Spacer, Resampler, Sprach-Gate, Tastenkürzel,
   Opus hin und zurück durch den Mixer, Lautstärken, Identität, Einstellungen
 - Der Fehlerpfad „Server nicht erreichbar“ und „kein Audiogerät“ lief real durch
 - Die Oberfläche wurde mit dem Schein-Server im Browser durchgeklickt
@@ -111,12 +118,11 @@ Der erste Start gegen deinen Server ist also der eigentliche Test. macOS ist ung
 
 ## Bekannte Lücken
 
-- Passwörter werden nicht gespeichert (bewusst, bis der System-Schlüsselbund angebunden ist)
-- Die globale Push-to-Talk-Taste blockiert diese Taste für andere Programme und kann keine Maustasten.
-  Unter Wayland gibt es keine globalen Tasten, dort gilt sie nur bei fokussiertem Fenster
+- Außerhalb von Windows reservieren globale Tasten die Taste für andere Programme und können keine
+  Maustasten; sie gelten nur, solange man verbunden ist. Unter Wayland gibt es keine globalen Tasten
+- Hinweistöne kommen über das Standard-Ausgabegerät des Systems, nicht über das in Nachhall gewählte
 - Keine Avatare, Server-Icons, Dateiübertragung, Whisper, Channel-Verwaltung
-- Links im Chat sind nur unterstrichen, nicht klickbar
-- Der Mikrofonpegel in den Einstellungen läuft nur, während man verbunden ist
+- Nachhall registriert sich nicht als Standardprogramm für ts3server://-Links im Browser
 - Rahmenloses Fenster: falls dein Fenstermanager damit Probleme hat, `NACHHALL_NATIVE_FRAME=1` setzen
 
 ## Rechtliches

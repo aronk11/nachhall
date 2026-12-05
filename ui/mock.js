@@ -39,14 +39,16 @@ const LINES = [
 const DEFAULT_CONFIG = {
   nickname: "Aron",
   bookmarks: [
-    { id: "a", name: "Feierabend", address: "ts.feierabend.example", nickname: null, channel: null },
-    { id: "b", name: "Minecraft-Runde", address: "mc.example.org:9988", nickname: "Aron", channel: "Minecraft" },
-    { id: "c", name: "Arbeit", address: "voice.firma.example", nickname: "Aron K.", channel: null },
+    { id: "a", name: "Feierabend", address: "ts.feierabend.example", nickname: null, channel: null, hasPassword: true },
+    { id: "b", name: "Minecraft-Runde", address: "mc.example.org:9988", nickname: "Aron", channel: "Minecraft", hasPassword: false },
+    { id: "c", name: "Arbeit", address: "voice.firma.example", nickname: "Aron K.", channel: null, hasPassword: false },
   ],
   audio: {
     mode: "voiceActivity", vadThreshold: 0.12, inputGain: 1, masterVolume: 1,
     denoise: true, inputDevice: null, outputDevice: null, pttKey: "F13",
   },
+  hotkeys: { toggleMic: "Mouse4", toggleSound: "Ctrl+Shift+KeyH", toggleAway: null },
+  ui: { sounds: true, soundVolume: 0.5, autoConnect: false, lastServer: null },
 };
 
 export function createMock() {
@@ -60,6 +62,8 @@ export function createMock() {
   let volumes = new Map();
   let micMuted = false;
   let soundMuted = false;
+  let micTest = null;
+  const passwords = new Map();
 
   const emit = (event) => listener({ session, event });
   const later = (ms, fn) => timers.push(setTimeout(fn, ms));
@@ -137,7 +141,7 @@ export function createMock() {
   };
 
   const commands = {
-    platform: () => ({ os: "browser", customFrame: true, version: "0.1.0" }),
+    platform: () => ({ os: "browser", customFrame: true, version: "0.2.0", hookHotkeys: false }),
     load_config: () => structuredClone(config),
     save_config: ({ config: next }) => { config = structuredClone(next); return null; },
     preview_audio: ({ audio }) => { config.audio = { ...config.audio, ...audio }; },
@@ -175,7 +179,7 @@ export function createMock() {
       }
     },
     poke: () => {},
-    set_mic_muted: ({ muted }) => { micMuted = muted; const me = clients.find((c) => c.id === OWN); if (me) { me.inputMuted = muted; emit(snapshot()); } },
+    set_mic_muted: ({ muted }) => { micMuted = muted; const me = clients.find((c) => c.id === OWN); if (me && session && clients.length) { me.inputMuted = muted; emit(snapshot()); } },
     set_sound_muted: ({ muted }) => { soundMuted = muted; const me = clients.find((c) => c.id === OWN); if (me) { me.outputMuted = muted; emit(snapshot()); } },
     set_away: ({ message }) => { clients.find((c) => c.id === OWN).away = message; emit(snapshot()); },
     set_nickname: ({ name }) => { clients.find((c) => c.id === OWN).name = name; emit(snapshot()); },
@@ -190,6 +194,21 @@ export function createMock() {
       later(1400, () => updateListener({ state: "ready", version: v, notes: "- Avatare im Channel-Baum\n- Push-to-Talk mit Maustasten" }));
     },
     install_update: () => { throw "Im Browser gibt es nichts zu installieren."; },
+    // The browser cannot watch keys outside the page; the UI records them itself.
+    capture_hotkey: () => { throw "unsupported"; },
+    cancel_hotkey_capture: () => {},
+    start_mic_test: () => {
+      let t = 0;
+      micTest = setInterval(() => {
+        t += 0.05;
+        const level = micMuted ? 0 : Math.max(0, 0.14 + 0.18 * Math.sin(t * 1.9) + 0.1 * Math.sin(t * 6.1));
+        listener({ session, event: { type: "mic", level, transmitting: level >= config.audio.vadThreshold } });
+      }, 50);
+    },
+    stop_mic_test: () => clearInterval(micTest),
+    open_link: ({ url }) => { window.open(url, "_blank", "noopener"); },
+    bookmark_password: ({ id }) => passwords.get(id) ?? (id === "a" ? "geheim" : null),
+    set_bookmark_password: ({ id, password }) => { if (password) passwords.set(id, password); else passwords.delete(id); },
   };
 
   return {
