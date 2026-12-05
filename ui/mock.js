@@ -52,6 +52,7 @@ const DEFAULT_CONFIG = {
 export function createMock() {
   const OWN = 1;
   let listener = () => {};
+  let updateListener = () => {};
   let session = 0;
   let timers = [];
   let config = structuredClone(DEFAULT_CONFIG);
@@ -180,6 +181,15 @@ export function createMock() {
     set_nickname: ({ name }) => { clients.find((c) => c.id === OWN).name = name; emit(snapshot()); },
     set_client_volume: ({ clientId, volume }) => { volumes.set(clientId, volume); emit(snapshot()); },
     set_ptt: () => {},
+    update_status: () => ({ state: "idle" }),
+    // Plays through a fake update so the update card can be worked on in the browser.
+    check_update: () => {
+      const v = "0.2.0";
+      updateListener({ state: "checking" });
+      later(700, () => updateListener({ state: "downloading", version: v, percent: 40 }));
+      later(1400, () => updateListener({ state: "ready", version: v, notes: "- Avatare im Channel-Baum\n- Push-to-Talk mit Maustasten" }));
+    },
+    install_update: () => { throw "Im Browser gibt es nichts zu installieren."; },
   };
 
   return {
@@ -190,6 +200,7 @@ export function createMock() {
       return fn(args);
     },
     listen: async (cb) => { listener = cb; },
+    listenUpdate: async (cb) => { updateListener = cb; },
     window: null,
   };
 }

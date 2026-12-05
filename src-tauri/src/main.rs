@@ -2,6 +2,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod config;
+mod updater;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -12,7 +13,7 @@ use nachhall_core::{
 	UiEvent,
 };
 use serde::Serialize;
-use tauri::{AppHandle, Emitter, Manager, State, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
 use config::AppConfig;
@@ -216,10 +217,34 @@ fn set_ptt(state: State<AppState>, down: bool) { state.settings.set_ptt_down(dow
 #[tauri::command]
 fn preview_audio(state: State<AppState>, audio: config::AudioConfig) { audio.apply(&state.settings); }
 
+#[tauri::command]
+fn update_status(app: AppHandle) -> updater::UpdateStatus { updater::status(&app) }
+
+/// Looks for an update right now; the result arrives on the `update` event.
+#[tauri::command]
+fn check_update(app: AppHandle) {
+	std::thread::spawn(move || {
+		updater::check(&app);
+	});
+}
+
+/// Leaves the server, installs the downloaded update and starts the new version.
+#[tauri::command]
+fn install_update(app: AppHandle, state: State<AppState>) -> Result<(), String> {
+	lock(&state.session).take();
+	let _ = sync_ptt(&app);
+	if updater::install(&app, true)? {
+		app.restart();
+	}
+	Err("Es liegt kein heruntergeladenes Update bereit.".into())
+}
+
 fn main() {
 	tracing_subscriber::fmt::init();
 
 	tauri::Builder::default()
+		.plugin(tauri_plugin_updater::Builder::new().build())
+		.manage(updater::UpdateState::default())
 		.plugin(
 			tauri_plugin_global_shortcut::Builder::new()
 				.with_handler(|app, _shortcut, event| {
@@ -264,6 +289,7 @@ fn main() {
 				}
 			}
 			window.build()?;
+			updater::start(app.handle().clone());
 			Ok(())
 		})
 		.invoke_handler(tauri::generate_handler![
@@ -283,7 +309,21 @@ fn main() {
 			set_client_volume,
 			set_ptt,
 			preview_audio,
+			update_status,
+			check_update,
+			install_update,
 		])
-		.run(tauri::generate_context!())
-		.expect("error while running Nachhall");
+		.build(tauri::generate_context!())
+		.expect("error while building Nachhall")
+		.run(|app, event| {
+			// An update that was downloaded but not installed yet goes in on the way out,
+			// so the next start is already the new version.
+			if let RunEvent::Exit = event {
+				lock(&app.state::<AppState>().session).take();
+				// Without a restart: the user just closed the app on purpose.
+				if let Err(e) = updater::install(app, false) {
+					tracing::warn!("{e}");
+				}
+			}
+		});
 }

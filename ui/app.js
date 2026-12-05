@@ -9,6 +9,7 @@ const backend = tauri
       isMock: false,
       invoke: tauri.core.invoke,
       listen: (cb) => tauri.event.listen("engine", (e) => cb(e.payload)),
+      listenUpdate: (cb) => tauri.event.listen("update", (e) => cb(e.payload)),
       window: tauri.window.getCurrentWindow(),
     }
   : createMock();
@@ -41,6 +42,10 @@ const state = {
   filter: "",
   convs: new Map(),
   activeConv: "channel",
+  update: { state: "idle" },
+  /** The user asked for a check, so "up to date" and failures are worth showing. */
+  updateAsked: false,
+  updateLater: false,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -69,6 +74,56 @@ function toast(text, kind = "info") {
   }, kind === "error" ? 7000 : 4500);
 }
 
+// ── Updates ────────────────────────────────────────────────
+
+function versionLine() {
+  const { version } = state.platform;
+  if (!version) return "";
+  const u = state.update;
+  let note = `<button type="button" class="linkish" data-action="update-check">Nach Updates suchen</button>`;
+  if (u.state === "checking") note = `<span>Suche nach Updates …</span>`;
+  else if (u.state === "downloading") note = `<span>Lade ${esc(u.version)} …</span>`;
+  else if (u.state === "ready") note = `<button type="button" class="linkish" data-action="update-install">${esc(u.version)} installieren</button>`;
+  else if (state.updateAsked && u.state === "upToDate") note = `<span>Du hast die neueste Version.</span>`;
+  else if (state.updateAsked && u.state === "failed") note = `<span title="${esc(u.message)}">Update-Suche fehlgeschlagen</span> · ${note}`;
+  return `<div class="version">Nachhall ${esc(version)} · ${note}</div>`;
+}
+
+function renderUpdate() {
+  const root = $("update-root");
+  const u = state.update;
+  if (u.state !== "ready" || state.updateLater) {
+    root.innerHTML = "";
+  } else {
+    const connected = state.status === "connected" || state.status === "connecting";
+    const notes = (u.notes ?? "").split("\n").map((l) => l.trim()).filter(Boolean).slice(0, 4);
+    root.innerHTML = `
+      <div class="update-card" role="status">
+        <div class="update-head">${icon("mark")}<b>Nachhall ${esc(u.version)} ist bereit</b></div>
+        ${notes.length ? `<ul>${notes.map((l) => `<li>${esc(l.replace(/^[-*]\s*/, ""))}</li>`).join("")}</ul>` : ""}
+        <p>${connected ? "Beim Neustart wird die Verbindung kurz getrennt." : "Sonst wird das Update beim Schließen installiert."}</p>
+        <div class="update-actions">
+          <button type="button" class="btn small" data-action="update-later">Später</button>
+          <button type="button" class="btn small primary" data-action="update-install">Jetzt neu starten</button>
+        </div>
+      </div>`;
+  }
+  const line = document.querySelector(".connect-foot .version");
+  if (line) line.outerHTML = versionLine();
+}
+
+function onUpdate(status) {
+  state.update = status;
+  renderUpdate();
+}
+
+async function installUpdate() {
+  state.updateLater = true;
+  renderUpdate();
+  toast("Update wird installiert, Nachhall startet gleich neu.");
+  await call("install_update");
+}
+
 // ── Connect screen ─────────────────────────────────────────
 
 function renderConnect() {
@@ -95,6 +150,7 @@ function renderConnect() {
         : `<button type="submit" class="btn primary block">Verbinden</button>`}
       <div class="connect-foot">
         <button type="button" class="btn small" data-action="settings">${icon("sliders")} Audio einrichten</button>
+        ${versionLine()}
       </div>
     </form>
     <section class="bookmarks">
@@ -832,6 +888,15 @@ const actions = {
   "win-close": () => backend.window?.close(),
   "cancel-connect": () => disconnect(),
   settings: () => openSettings(),
+  "update-check": () => {
+    state.updateAsked = true;
+    call("check_update");
+  },
+  "update-install": () => installUpdate(),
+  "update-later": () => {
+    state.updateLater = true;
+    renderUpdate();
+  },
   disconnect: () => disconnect(),
   "toggle-mic": () => toggleMic(),
   "toggle-sound": () => toggleSound(),
@@ -987,7 +1052,12 @@ async function start() {
   $("wincontrols").hidden = !(customFrame && os !== "macos" && backend.window);
 
   await backend.listen(onEngine);
+  if (backend.listenUpdate) {
+    await backend.listenUpdate(onUpdate);
+    state.update = (await call("update_status")) ?? state.update;
+  }
   renderConnect();
+  renderUpdate();
   $("connect-form").address.focus();
 
   // `?demo` in a browser jumps straight into the mock server.
