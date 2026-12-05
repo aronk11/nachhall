@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.1
+
+- Die Kacheln in deinem Channel füllen jetzt den Platz: Nachhall wählt Spaltenzahl und Größe passend
+  zum Fenster, sodass zwei Leute zwei große Felder bekommen und zwanzig trotzdem hineinpassen
+- Jede Kachel zeigt eine Signallampe, den Namen in der DIN-Schrift und den Status darunter
+- Die Listenansicht bleibt auf großen Fenstern in einer lesbaren Breite
+
 ## 0.4.0
 
 - Neues Aussehen: flache Flächen statt Karten, Namen und Überschriften in einer DIN-Schrift,

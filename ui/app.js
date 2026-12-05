@@ -590,9 +590,42 @@ function renderStage() {
   }
   for (const el of existing.values()) el.remove();
 
+  tiles.toggleAttribute("data-alone", members.length <= 1);
   if (members.length <= 1) {
     tiles.insertAdjacentHTML("beforeend", `<div class="stage-empty"><b>Gerade ist niemand sonst hier.</b>Sobald jemand dazukommt, siehst du ihn an dieser Stelle. Mit „Einladen“ kopierst du einen Link, der direkt hierher führt.</div>`);
   }
+  layoutStage();
+}
+
+/**
+ * Sizes the tiles to the room the stage has: picks the column count that gives
+ * the largest tiles, up to a comfortable maximum, and hands the result to the
+ * stylesheet. The list view needs none of this.
+ */
+function layoutStage() {
+  const tiles = $("tiles");
+  const count = tiles.querySelectorAll(".tile").length;
+  if (!count || document.documentElement.dataset.stage !== "tiles") return;
+  const style = getComputedStyle(tiles);
+  const gap = parseFloat(style.columnGap) || 12;
+  const width = tiles.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+  let height = tiles.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
+  // Alone, the hint below the tile needs its share.
+  if (tiles.hasAttribute("data-alone")) height -= 96;
+  if (width <= 0 || height <= 0) return;
+
+  let best = null;
+  for (let cols = 1; cols <= count; cols++) {
+    const rows = Math.ceil(count / cols);
+    let w = Math.min((width - gap * (cols - 1)) / cols, 460);
+    const h = Math.min((height - gap * (rows - 1)) / rows, 360, w / 1.15);
+    w = Math.min(w, h * 1.6);
+    const size = Math.min(w, h * 1.3);
+    if (!best || size > best.size + 0.5) best = { size, cols, w, h };
+  }
+  tiles.style.setProperty("--cols", best.cols);
+  tiles.style.setProperty("--tile-w", `${Math.max(150, Math.floor(best.w))}px`);
+  tiles.style.setProperty("--tile-h", `${Math.max(150, Math.floor(best.h))}px`);
 }
 
 async function copyInvite(channelId = state.snap?.ownChannelId) {
@@ -1329,6 +1362,7 @@ async function openSettings(page = "audio") {
   const setAppearance = (change) => {
     change(draft.ui.appearance);
     draft.ui.appearance = applyAppearance(draft.ui.appearance);
+    layoutStage();
     render();
     commit();
   };
@@ -1886,6 +1920,8 @@ async function start() {
   const { os, customFrame } = state.platform;
   document.body.classList.toggle("mac", os === "macos" && customFrame);
   $("wincontrols").hidden = !(customFrame && os !== "macos" && backend.window);
+
+  new ResizeObserver(layoutStage).observe($("tiles"));
 
   // Key labels follow the actual keyboard layout where the browser tells it.
   navigator.keyboard?.getLayoutMap?.().then(setKeyboardLayout).catch(() => {});

@@ -142,7 +142,7 @@ export function createMock() {
   };
 
   const commands = {
-    platform: () => ({ os: "browser", customFrame: true, version: "0.4.0", hookHotkeys: false }),
+    platform: () => ({ os: "browser", customFrame: true, version: "0.4.1", hookHotkeys: false }),
     load_config: () => structuredClone(config),
     save_config: ({ config: next }) => { config = structuredClone(next); return null; },
     preview_audio: ({ audio }) => { config.audio = { ...config.audio, ...audio }; },
@@ -189,7 +189,7 @@ export function createMock() {
     update_status: () => ({ state: "idle" }),
     // Plays through a fake update so the update card can be worked on in the browser.
     check_update: () => {
-      const v = "0.4.0";
+      const v = "0.4.1";
       updateListener({ state: "checking" });
       later(700, () => updateListener({ state: "downloading", version: v, percent: 40 }));
       later(1400, () => updateListener({ state: "ready", version: v, notes: "- Avatare im Channel-Baum\n- Push-to-Talk mit Maustasten" }));

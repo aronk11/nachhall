@@ -447,61 +447,73 @@ a.link:hover { text-decoration-color: currentColor; }
 .stage-head h2 .ic { color: var(--faint); width: 18px; height: 18px; }
 .stage-head p { margin: 6px 0 0; color: var(--dim); max-width: 70ch; user-select: text; -webkit-user-select: text; }
 
-.tiles {
-  flex: 1; overflow-y: auto;
-  padding: 24px 32px 32px;
-  display: grid; align-content: start;
-  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
-  gap: 12px;
-}
-.tile {
-  position: relative;
-  padding: 22px 12px 16px;
-  border-radius: var(--r-l);
-  background: var(--panel);
-  border: 1px solid var(--line);
-  display: flex; flex-direction: column; align-items: center;
-}
-.tile:hover { background: var(--raised); border-color: var(--line-strong); }
-.tile .avatar { width: 64px; height: 64px; font-size: 22px; margin-bottom: 14px; }
-.tile .name { font-weight: 600; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tile .sub { font-size: 12px; color: var(--faint); height: 17px; margin-top: 1px; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: flex; align-items: center; gap: 5px; }
+/* The people in your channel. Tiles grow with the room they have: app.js picks
+   the column count and the tile size (--cols, --tile-w, --tile-h) so that two
+   people get two large panels and twenty still fit. */
+.tiles { flex: 1; min-height: 0; overflow-y: auto; padding: 24px 32px 32px; display: grid; gap: 12px; }
+.tile { position: relative; text-align: left; min-width: 0; }
+.tile::before { content: ""; position: absolute; width: 8px; height: 8px; border-radius: 50%; background: var(--press); }
+.tile.talking::before { background: var(--talk); box-shadow: 0 0 0 4px var(--talk-soft); }
+.tile .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; font-family: var(--display); font-stretch: var(--display-stretch); letter-spacing: var(--display-track); }
+.tile .sub { font-size: 12px; color: var(--faint); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: flex; align-items: center; gap: 5px; }
 .tile .sub .ic { width: 12.5px; height: 12.5px; }
 .tile .sub.off { color: var(--danger); }
 .tile.away .avatar, .tile.deaf .avatar { filter: saturate(0.2); opacity: 0.75; }
 .tile.quiet .avatar { opacity: 0.4; }
+.tile.talking .name { color: var(--talk); }
 
 /* Talking: a solid ring, plus echo rings travelling outward — the Nachhall. */
-.tile.talking { border-color: var(--talk); }
-.tile.talking .avatar { box-shadow: 0 0 0 3px var(--panel), 0 0 0 5.5px var(--talk); }
 .tile.talking .avatar::before, .tile.talking .avatar::after {
   content: ""; position: absolute; inset: -6px; border-radius: inherit;
   border: 1.5px solid var(--talk);
   animation: echo 1.5s var(--ease) infinite;
 }
 .tile.talking .avatar::after { animation-delay: 0.75s; }
-@keyframes echo { from { transform: scale(1); opacity: 0.55; } to { transform: scale(1.5); opacity: 0; } }
+@keyframes echo { from { transform: scale(1); opacity: 0.55; } to { transform: scale(1.32); opacity: 0; } }
 
-.stage-empty { grid-column: 1 / -1; padding: 32px 0; color: var(--dim); max-width: 52ch; }
+[data-stage="tiles"] .tiles {
+  grid-template-columns: repeat(var(--cols, 3), var(--tile-w, 220px));
+  grid-auto-rows: var(--tile-h, 190px);
+  justify-content: center; align-content: safe center;
+}
+[data-stage="tiles"] .tile {
+  container-type: size;
+  display: grid; grid-template-rows: minmax(0, 1fr) auto auto;
+  padding: 16px 18px 14px;
+  border-radius: var(--r-l);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  overflow: clip;
+}
+[data-stage="tiles"] .tile:hover { background: var(--raised); border-color: var(--line-strong); }
+[data-stage="tiles"] .tile::before { left: 16px; top: 16px; }
+[data-stage="tiles"] .tile .avatar { place-self: center; width: min(38cqw, 44cqh); height: auto; aspect-ratio: 1; font-size: min(13.5cqw, 15.5cqh); font-weight: 600; }
+[data-stage="tiles"] .tile .name { font-size: clamp(15px, 6.5cqw, 21px); line-height: 1.2; }
+[data-stage="tiles"] .tile .sub { height: 18px; }
+[data-stage="tiles"] .tile.talking { border-color: var(--talk); }
+[data-stage="tiles"] .tile.talking .avatar { box-shadow: 0 0 0 3px var(--panel), 0 0 0 5.5px var(--talk); }
+[data-stage="tiles"] .tile.talking:hover .avatar { box-shadow: 0 0 0 3px var(--raised), 0 0 0 5.5px var(--talk); }
+[data-stage="tiles"] .tiles[data-alone] { grid-auto-rows: auto; }
+[data-stage="tiles"] .tiles[data-alone] .tile { height: var(--tile-h, 190px); }
+
+.stage-empty { grid-column: 1 / -1; justify-self: center; text-align: center; padding: 14px 0 0; color: var(--dim); max-width: 48ch; }
 .stage-empty b { display: block; color: var(--text); font-weight: 600; font-size: 15px; margin-bottom: 4px; }
 
 /* Stage as a list: one row per person, a signal lamp in front of each name. */
-[data-stage="list"] .tiles { grid-template-columns: minmax(0, 1fr); gap: 0; padding-top: 6px; }
+[data-stage="list"] .tiles { grid-template-columns: minmax(0, 760px); justify-content: center; align-content: start; gap: 0; padding-top: 6px; }
 [data-stage="list"] .tile {
-  flex-direction: row; align-items: center; gap: 14px;
+  display: flex; align-items: center; gap: 14px;
   height: calc(var(--row) + 26px); padding: 0 12px 0 34px;
-  border: 0; border-bottom: 1px solid var(--line); border-radius: 0;
-  background: none; text-align: left;
+  border-bottom: 1px solid var(--line);
 }
 [data-stage="list"] .tile:hover { background: var(--panel); }
-[data-stage="list"] .tile::before { content: ""; position: absolute; left: 12px; top: 50%; width: 8px; height: 8px; margin-top: -4px; border-radius: 50%; background: var(--press); }
-[data-stage="list"] .tile.talking::before { background: var(--talk); box-shadow: 0 0 0 4px var(--talk-soft); }
-[data-stage="list"] .tile .avatar { width: 34px; height: 34px; font-size: 12.5px; margin: 0; }
+[data-stage="list"] .tile::before { left: 12px; top: 50%; margin-top: -4px; }
+[data-stage="list"] .tile .avatar { width: 34px; height: 34px; font-size: 12.5px; }
 [data-stage="list"] .tile.talking .avatar { box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--talk); }
 [data-stage="list"] .tile.talking .avatar::before, [data-stage="list"] .tile.talking .avatar::after { inset: -4px; }
-[data-stage="list"] .tile .name { flex: 1; min-width: 0; font: 600 19px var(--display); font-stretch: var(--display-stretch); letter-spacing: var(--display-track); }
-[data-stage="list"] .tile.talking .name { color: var(--talk); }
-[data-stage="list"] .tile .sub { height: auto; margin: 0; flex: none; max-width: 45%; }
+[data-stage="list"] .tile .name { flex: 1; font-size: 19px; }
+[data-stage="list"] .tile .sub { flex: none; max-width: 45%; }
+[data-stage="list"] .stage-empty { justify-self: start; text-align: left; padding: 24px 12px 0; }
 
 /* ── Chat ──────────────────────────────────────────────── */
 
