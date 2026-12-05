@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.1
+
+- Die Update-Hinweise zeigen umbrochene Changelog-Einträge wieder als einen Punkt
+- Der Knopf „Lesezeichen anlegen“ steht in einer eigenen Zeile
+
 ## 0.2.0
 
 - Globale Tastenkürzel für Push-to-Talk, Mikrofon an/aus, Ton an/aus und Abwesend – auch mit Kombinationen
