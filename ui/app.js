@@ -1,9 +1,13 @@
 import { createMock } from "./mock.js";
 import { configureSounds, play } from "./sounds.js";
+import { ACCENTS, DEFAULT_APPEARANCE, SCALES, accentOf, applyAppearance, applyCachedAppearance, customAccent, normalizeAppearance } from "./theme.js";
 import {
   bindingFromEvent, bindingMatches, clockTime, esc, hue, humanizeError, initials, isModifierCode, keyLabel,
   parseServerLink, renderText, serverLink, setKeyboardLayout,
 } from "./util.js";
+
+// The look of the last run goes on before anything is drawn.
+applyCachedAppearance();
 
 // ── Backend ────────────────────────────────────────────────
 
@@ -133,8 +137,8 @@ function versionLine() {
   else if (u.state === "downloading") note = `<span>Lade ${esc(u.version)} …</span>`;
   else if (u.state === "ready") note = `<button type="button" class="linkish" data-action="update-install">${esc(u.version)} installieren</button>`;
   else if (state.updateAsked && u.state === "upToDate") note = `<span>Du hast die neueste Version.</span>`;
-  else if (state.updateAsked && u.state === "failed") note = `<span title="${esc(u.message)}">Update-Suche fehlgeschlagen</span> · ${note}`;
-  return `<div class="version">Nachhall ${esc(version)} · ${note}</div>`;
+  else if (state.updateAsked && u.state === "failed") note = `<span title="${esc(u.message)}">Update-Suche fehlgeschlagen</span> ${note}`;
+  return `<div class="version"><span>Nachhall ${esc(version)}</span>${note}</div>`;
 }
 
 function renderUpdate() {
@@ -157,7 +161,7 @@ function renderUpdate() {
         </div>
       </div>`;
   }
-  const line = document.querySelector(".connect-foot .version");
+  const line = document.querySelector("#connect-view .version");
   if (line) line.outerHTML = versionLine();
 }
 
@@ -176,12 +180,13 @@ async function installUpdate() {
 // ── Connect screen ─────────────────────────────────────────
 
 function bookmarkCard(b) {
-  const meta = [b.address, b.channel].filter(Boolean).join(" · ");
   return `
     <div class="bm" role="button" tabindex="0" data-action="bookmark" data-id="${esc(b.id)}" title="Verbinden mit ${esc(b.address)}">
       ${avatar(b.name)}
-      <b>${esc(b.name)}${b.hasPassword ? icon("lock", "bm-lock") : ""}</b>
-      <span>${esc(meta)}</span>
+      <span class="bm-text">
+        <b><span>${esc(b.name)}</span>${b.hasPassword ? icon("lock", "bm-lock") : ""}</b>
+        <span class="bm-sub"><span>${esc(b.address)}</span>${b.channel ? `<span class="bm-ch">${icon("channel")}<span>${esc(b.channel)}</span></span>` : ""}</span>
+      </span>
       <div class="bm-tools">
         <button class="bm-tool" data-action="bookmark-edit" data-id="${esc(b.id)}" aria-label="Lesezeichen ${esc(b.name)} bearbeiten" title="Bearbeiten">${icon("edit")}</button>
         <button class="bm-tool danger" data-action="bookmark-del" data-id="${esc(b.id)}" aria-label="Lesezeichen ${esc(b.name)} löschen" title="Löschen">${icon("x")}</button>
@@ -195,9 +200,25 @@ function renderConnect() {
   const bookmarks = config?.bookmarks ?? [];
   const last = config?.ui?.lastServer;
   $("connect-view").innerHTML = `
+    <aside class="servers" aria-label="Lesezeichen">
+      <div class="servers-head"><h2>Lesezeichen</h2><button type="button" class="icon-btn small ghost" data-action="bookmark-new" title="Lesezeichen anlegen" aria-label="Lesezeichen anlegen">${icon("plus")}</button></div>
+      ${bookmarks.length
+        ? `<div class="bm-list">${bookmarks.map(bookmarkCard).join("")}</div>`
+        : `<div class="empty"><b>Noch keine Lesezeichen</b>Setz beim Verbinden den Haken bei „Als Lesezeichen merken“. Dann steht der Server beim nächsten Mal hier, auf Wunsch mit Passwort.
+            <div><button type="button" class="btn small" data-action="bookmark-new">${icon("plus")} Lesezeichen anlegen</button></div></div>`}
+      ${last && config.ui.autoConnect ? `<p class="auto-note">${icon("enter")}<span>Beim Start verbindet Nachhall automatisch mit <b>${esc(last.address)}</b>.</span></p>` : ""}
+      <div class="connect-foot">
+        <div class="foot-row">
+          <button type="button" class="btn small" data-action="settings">${icon("sliders")} Einstellungen</button>
+          <span class="foot-mutes" id="foot-mutes">${muteButtons(" small")}</span>
+        </div>
+      </div>
+    </aside>
+    <section class="connect-main">
+    ${identityHint()}
     <form class="connect-form" id="connect-form" novalidate>
-      <h1>Rein in den <em>Channel</em>.</h1>
-      <p class="lede">Verbinde dich mit einem TeamSpeak-Server. Deine Freunde müssen dafür nichts umstellen.</p>
+      <h1>Mit einem Server verbinden</h1>
+      <p class="lede">Nachhall spricht mit jedem TeamSpeak-Server. Deine Freunde müssen dafür nichts umstellen.</p>
       ${connectError ? `<div class="form-error" role="alert">${esc(connectError.text)}${connectError.raw ? `<small>${esc(connectError.raw)}</small>` : ""}</div>` : ""}
       <label class="field"><span>Serveradresse</span>
         <input class="input" name="address" value="${esc(form.address)}" placeholder="ts.example.org" autocomplete="off" spellcheck="false" autocapitalize="off" ${busy ? "disabled" : ""}>
@@ -212,23 +233,8 @@ function renderConnect() {
       ${busy
         ? `<button type="button" class="btn block" data-action="cancel-connect"><span class="spinner"></span> Verbinde … Abbrechen</button>`
         : `<button type="submit" class="btn primary block">Verbinden</button>`}
-      <div class="connect-foot">
-        <div class="foot-row">
-          <button type="button" class="btn small" data-action="settings">${icon("sliders")} Einstellungen</button>
-          <span class="foot-mutes" id="foot-mutes">${muteButtons(" small")}</span>
-        </div>
-        ${versionLine()}
-      </div>
     </form>
-    <section class="bookmarks">
-      <div class="rings" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
-      ${identityHint()}
-      <div class="bm-title"><h2>Lesezeichen</h2>${bookmarks.length ? `<button type="button" class="btn small" data-action="bookmark-new">${icon("plus")} Neu</button>` : ""}</div>
-      ${bookmarks.length
-        ? `<div class="bm-grid">${bookmarks.map(bookmarkCard).join("")}</div>`
-        : `<div class="empty"><b>Noch keine Lesezeichen</b>Setz beim Verbinden den Haken bei „Als Lesezeichen merken“, dann steht der Server beim nächsten Mal hier – auf Wunsch mit Passwort.
-            <button type="button" class="btn small" data-action="bookmark-new" style="margin-top:14px">${icon("plus")} Lesezeichen anlegen</button></div>`}
-      ${last && config.ui.autoConnect ? `<p class="auto-note">${icon("enter")} Beim Start verbindet Nachhall automatisch mit <b>${esc(last.address)}</b>.</p>` : ""}
+    <div class="connect-meta">${versionLine()}</div>
     </section>`;
 }
 
@@ -541,7 +547,7 @@ function renderStage() {
   $("stage-head").innerHTML = channel ? `
     <div class="stage-title">
       <div>
-        <div class="eyebrow">${esc(path.length ? path.join(" / ") : "Dein Channel")}</div>
+        <div class="crumbs">${esc(path.length ? path.join(" / ") : "Dein Channel")}</div>
         <h2>${esc(channel.name)} ${channel.hasPassword ? icon("lock") : ""}</h2>
       </div>
       <button class="btn small" data-action="copy-invite" title="Einen Link kopieren, über den andere direkt in diesen Channel kommen">${icon("link")} Einladen</button>
@@ -1247,11 +1253,91 @@ async function openSettings(page = "audio") {
     <div class="about">${versionLine() || "Nachhall"}</div>`;
   };
 
+  draft.ui.appearance = normalizeAppearance(draft.ui.appearance);
+  const seg = (key, options, wide = false) => `
+    <div class="seg${wide ? " wide" : ""}" role="radiogroup">
+      ${options.map(([value, label]) => {
+        const on = draft.ui.appearance[key] === value;
+        return `<button role="radio" aria-checked="${on}" class="${on ? "active" : ""}" data-ap="${key}" data-value="${value}">${label}</button>`;
+      }).join("")}
+    </div>`;
+  const appearancePage = () => {
+    const ap = draft.ui.appearance;
+    const swatch = (a) => {
+      const on = ap.accent === a.id;
+      const color = a.mono ? "" : ` style="--sw:oklch(${a.l} ${a.c} ${a.h})"`;
+      return `<button class="swatch${a.mono ? " mono" : ""}" role="radio" aria-checked="${on}" data-ap="accent" data-value="${a.id}" title="${a.label}" aria-label="${a.label}"${color}></button>`;
+    };
+    const custom = customAccent(ap.hue);
+    const accentName = ap.accent === "custom" ? "Eigener Farbton" : accentOf(ap).label;
+    return `
+    <div class="section">Farben</div>
+    <div class="row">
+      <div><b>Farbschema</b><small>„System“ folgt der Einstellung von ${state.platform.os === "macos" ? "macOS" : state.platform.os === "linux" ? "deinem Desktop" : "Windows"}.</small></div>
+      ${seg("mode", [["system", "System"], ["light", "Hell"], ["dark", "Dunkel"]])}
+    </div>
+    ${ap.mode === "light" ? "" : `
+    <div class="row">
+      <div><b>Tiefes Schwarz</b><small>Macht das dunkle Schema fast schwarz, gut für OLED-Bildschirme.</small></div>
+      <button class="switch" role="switch" aria-checked="${ap.black}" data-action="toggle-black" aria-label="Tiefes Schwarz"></button>
+    </div>`}
+    <div class="row">
+      <div><b>Grundton</b><small>Die Färbung der grauen Flächen.</small></div>
+      ${seg("tint", [["graphit", "Kühl"], ["neutral", "Neutral"], ["sand", "Warm"]])}
+    </div>
+    <div class="row"><div><b>Akzentfarbe</b><small>${esc(accentName)}</small></div></div>
+    <div class="swatches" role="radiogroup" aria-label="Akzentfarbe">
+      ${ACCENTS.map(swatch).join("")}
+      <button class="swatch custom" role="radio" aria-checked="${ap.accent === "custom"}" data-ap="accent" data-value="custom" title="Eigener Farbton" aria-label="Eigener Farbton"></button>
+    </div>
+    ${ap.accent === "custom" ? `
+    <div class="hue-row">
+      <input type="range" min="0" max="359" value="${ap.hue}" data-hue aria-label="Farbton der Akzentfarbe" style="--accent:oklch(${custom.l} ${custom.c} ${custom.h})">
+    </div>` : ""}
+
+    <div class="section">Schrift und Größe</div>
+    <div class="row">
+      <div><b>Schrift</b><small>Nachhall setzt Namen und Überschriften in einer DIN-Schrift.</small></div>
+      ${seg("font", [["nachhall", "Nachhall"], ["system", "System"], ["geist", "Geist"]])}
+    </div>
+    <div class="row">
+      <div><b>Größe</b><small>Vergrößert oder verkleinert die ganze Oberfläche.</small></div>
+      <div class="seg" role="radiogroup">
+        ${SCALES.map((s) => `<button role="radio" aria-checked="${ap.scale === s}" class="${ap.scale === s ? "active" : ""}" data-ap="scale" data-value="${s}">${Math.round(s * 100)} %</button>`).join("")}
+      </div>
+    </div>
+    <div class="row">
+      <div><b>Dichte</b><small>Wie viel Platz Zeilen und Listen bekommen.</small></div>
+      ${seg("density", [["compact", "Kompakt"], ["normal", "Normal"], ["roomy", "Luftig"]])}
+    </div>
+    <div class="row">
+      <div><b>Ecken</b><small>Gilt auch für die Avatare.</small></div>
+      ${seg("radius", [["sharp", "Eckig"], ["soft", "Sanft"], ["round", "Rund"]])}
+    </div>
+
+    <div class="section">Dein Channel</div>
+    <div class="row">
+      <div><b>Ansicht</b><small>Die Leute in deinem Channel als Kacheln oder als Liste mit Signallampe.</small></div>
+      ${seg("stage", [["tiles", "Kacheln"], ["list", "Liste"]])}
+    </div>
+    <div class="row">
+      <div><b>Animationen</b><small>Die Echo-Ringe beim Sprechen und das Einblenden von Fenstern.</small></div>
+      <button class="switch" role="switch" aria-checked="${ap.motion}" data-action="toggle-motion" aria-label="Animationen"></button>
+    </div>
+    <div class="row-end"><button class="btn small" data-action="appearance-reset">Aussehen zurücksetzen</button></div>`;
+  };
+  const setAppearance = (change) => {
+    change(draft.ui.appearance);
+    draft.ui.appearance = applyAppearance(draft.ui.appearance);
+    render();
+    commit();
+  };
+
   /** While an identity is being taken over, its buttons wait. */
   let importing = false;
   const identityCard = (f) => {
     const current = f.uid === state.identity?.uid;
-    const title = [f.nickname, f.name && f.name !== f.nickname ? f.name : ""].filter(Boolean).join(" · ") || "Ohne Namen";
+    const title = f.nickname ? (f.name && f.name !== f.nickname ? `${f.nickname} (${f.name})` : f.nickname) : f.name || "Ohne Namen";
     return `
       <div class="id-card${current ? " current" : ""}">
         ${avatar(f.nickname || f.name || "?")}
@@ -1261,7 +1347,7 @@ async function openSettings(page = "audio") {
           <span class="id-tags"><i>${esc(f.source)}</i>${f.isDefault ? "<i>Standard in TeamSpeak</i>" : ""}<i>Stufe ${f.level}</i></span>
         </div>
         ${current
-          ? `<span class="id-in-use">${icon("mark")} In Nachhall aktiv</span>`
+          ? `<span class="id-in-use">In Nachhall aktiv</span>`
           : `<button class="btn small primary" data-action="identity-use" data-uid="${esc(f.uid)}" ${importing ? "disabled" : ""}>Übernehmen</button>`}
       </div>`;
   };
@@ -1300,19 +1386,28 @@ async function openSettings(page = "audio") {
     render();
   };
 
-  const pages = [["audio", "Audio", "sliders"], ["hotkeys", "Tastenkürzel", "keyboard"], ["identity", "Identität", "id"], ["general", "Allgemein", "settings"]];
+  const pages = [
+    ["audio", "Audio", "sliders", audioPage], ["hotkeys", "Tastenkürzel", "keyboard", hotkeyPage], ["appearance", "Aussehen", "palette", appearancePage],
+    ["identity", "Identität", "id", identityPage], ["general", "Allgemein", "settings", generalPage],
+  ];
   let shownPage = null;
   const render = () => {
     const tabs = pages.map(([id, label, ic]) => `<button role="tab" aria-selected="${page === id}" class="${page === id ? "active" : ""}" data-page="${id}">${icon(ic)} ${label}</button>`).join("");
-    const body = page === "audio" ? audioPage() : page === "hotkeys" ? hotkeyPage() : page === "identity" ? identityPage() : generalPage();
+    const [, title, , draw] = pages.find(([id]) => id === page) ?? pages[0];
+    const body = draw();
     const modal = $("modal-root").querySelector(".modal.settings");
     if (!modal) {
       $("modal-root").innerHTML = `
         <div class="scrim" data-action="modal-dismiss">
           <div class="modal settings" role="dialog" aria-modal="true" aria-label="Einstellungen">
-            <div class="modal-head"><h3>Einstellungen</h3><button class="icon-btn" data-action="modal-close" aria-label="Schließen">${icon("x")}</button></div>
-            <nav class="settings-tabs" role="tablist">${tabs}</nav>
-            <div class="modal-body">${body}</div>
+            <aside class="settings-nav">
+              <h3>Einstellungen</h3>
+              <nav class="settings-tabs" role="tablist">${tabs}</nav>
+            </aside>
+            <div class="settings-main">
+              <div class="modal-head"><h3 class="settings-title">${title}</h3><button class="icon-btn" data-action="modal-close" aria-label="Schließen">${icon("x")}</button></div>
+              <div class="modal-body">${body}</div>
+            </div>
           </div>
         </div>`;
     } else {
@@ -1320,6 +1415,7 @@ async function openSettings(page = "audio") {
       const box = modal.querySelector(".modal-body");
       const scroll = shownPage === page ? box.scrollTop : 0;
       modal.querySelector(".settings-tabs").innerHTML = tabs;
+      modal.querySelector(".settings-title").textContent = title;
       box.innerHTML = body;
       box.scrollTop = scroll;
     }
@@ -1336,6 +1432,7 @@ async function openSettings(page = "audio") {
       config.ui.sounds = snapshot.ui.sounds;
       config.ui.soundVolume = snapshot.ui.soundVolume;
       config.ui.autoConnect = snapshot.ui.autoConnect;
+      config.ui.appearance = snapshot.ui.appearance;
     });
     if ($("app").dataset.view === "session") renderSelf();
     else renderMutes();
@@ -1408,7 +1505,16 @@ async function openSettings(page = "audio") {
     const mode = target.closest("[data-mode]")?.dataset.mode;
     const sound = target.closest("[data-sound]")?.dataset.sound;
     const action = target.closest("[data-action]")?.dataset.action;
-    if (pageId && pageId !== page) {
+    const look = target.closest("[data-ap]")?.dataset;
+    if (look) {
+      setAppearance((ap) => { ap[look.ap] = look.ap === "scale" ? Number(look.value) : look.value; });
+    } else if (action === "toggle-black") {
+      setAppearance((ap) => { ap.black = !ap.black; });
+    } else if (action === "toggle-motion") {
+      setAppearance((ap) => { ap.motion = !ap.motion; });
+    } else if (action === "appearance-reset") {
+      setAppearance((ap) => { Object.assign(ap, DEFAULT_APPEARANCE); });
+    } else if (pageId && pageId !== page) {
       if (capturing) startCapture(capturing);
       page = pageId;
       render();
@@ -1453,12 +1559,21 @@ async function openSettings(page = "audio") {
     el.closest(".slider-row").querySelector("output").textContent = pct(v);
   };
   const onInput = (e) => {
+    if (e.target.dataset?.hue !== undefined) {
+      // Live while dragging; saved when the slider is let go.
+      draft.ui.appearance.hue = Number(e.target.value);
+      draft.ui.appearance = applyAppearance(draft.ui.appearance);
+      const c = customAccent(draft.ui.appearance.hue);
+      e.target.style.setProperty("--accent", `oklch(${c.l} ${c.c} ${c.h})`);
+      return;
+    }
     if (!e.target.dataset?.range) return;
     readRange(e.target);
     if (e.target.dataset.range !== "soundVolume") backend.invoke("preview_audio", { audio: a }).catch(() => {});
   };
   const onChange = (e) => {
-    if (e.target.dataset?.set) a[e.target.dataset.set] = e.target.value || null;
+    if (e.target.dataset?.hue !== undefined) draft.ui.appearance.hue = Number(e.target.value);
+    else if (e.target.dataset?.set) a[e.target.dataset.set] = e.target.value || null;
     else if (e.target.dataset?.range) {
       readRange(e.target);
       if (e.target.dataset.range === "soundVolume") {
@@ -1763,6 +1878,7 @@ async function autoConnect() {
 async function start() {
   state.platform = { ...state.platform, ...((await call("platform")) ?? {}) };
   state.config = await backend.invoke("load_config");
+  state.config.ui.appearance = applyAppearance(state.config.ui.appearance);
   configureSounds(state.config.ui);
   state.form.nickname = state.config.nickname;
   state.form.address = state.config.ui.lastServer?.address ?? "";

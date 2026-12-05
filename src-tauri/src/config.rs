@@ -52,10 +52,22 @@ pub struct UiConfig {
 	/// The user said no to taking over the TeamSpeak identity; do not ask again.
 	pub identity_hint_dismissed: bool,
 	pub last_server: Option<LastServer>,
+	/// Colour scheme, accent, type, size and so on. The interface owns the shape
+	/// and fills in whatever is missing, so this is stored as it comes.
+	pub appearance: serde_json::Value,
 }
 
 impl Default for UiConfig {
-	fn default() -> Self { Self { sounds: true, sound_volume: 0.5, auto_connect: false, identity_hint_dismissed: false, last_server: None } }
+	fn default() -> Self {
+		Self {
+			sounds: true,
+			sound_volume: 0.5,
+			auto_connect: false,
+			identity_hint_dismissed: false,
+			last_server: None,
+			appearance: serde_json::Value::Null,
+		}
+	}
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

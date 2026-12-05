@@ -38,6 +38,8 @@ bekommt das Update beim Schließen installiert. Von Hand: „Nach Updates suchen
 - Hinweistöne (Kommen, Gehen, Anstupser, Nachricht, Stummschalten), Taskleiste blinkt bei Anstupsern
   und Privatnachrichten, ungelesene Nachrichten im Fenstertitel
 - Mikrofon/Ton stumm (auch vor dem Verbinden), Abwesend, Nickname ändern
+- Aussehen einstellbar: hell, dunkel oder wie das System, Akzentfarbe, Schrift, Größe, Dichte, Ecken;
+  dein Channel als Kacheln oder als Liste
 - Automatisches Neuverbinden bei Aussetzern, Ping und Paketverlust in der Titelleiste
 - Identität aus TeamSpeak 6 oder 3 übernehmen (automatisch gefunden oder als Export eingefügt), damit
   Server dich wiedererkennen; sonst wird einmal eine eigene erzeugt

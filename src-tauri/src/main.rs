@@ -506,6 +506,11 @@ fn main() {
 			let native = std::env::var_os("NACHHALL_NATIVE_FRAME").is_some_and(|v| v != "0");
 			let custom_frame = !native;
 
+			// The window is painted in the theme's colour until the interface is up,
+			// so a light or dark start does not flash the opposite first.
+			let light = config.ui.appearance.get("mode").and_then(|m| m.as_str()) == Some("light");
+			let backdrop = if light { tauri::window::Color(246, 247, 249, 255) } else { tauri::window::Color(28, 30, 34, 255) };
+
 			let handle = app.handle().clone();
 			let hotkeys = Hotkeys::start(app.handle(), move |action, pressed| on_hotkey(&handle, action, pressed));
 
@@ -525,6 +530,7 @@ fn main() {
 				.title("Nachhall")
 				.inner_size(1240.0, 800.0)
 				.min_inner_size(940.0, 600.0)
+				.background_color(backdrop)
 				// Interface sounds (someone joins, a poke) must play without a click first.
 				// The first part repeats Tauri's own defaults, which this replaces.
 				.additional_browser_args(

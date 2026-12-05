@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.0
+
+- Neues Aussehen: flache Flächen statt Karten, Namen und Überschriften in einer DIN-Schrift,
+  ein Pegel aus einzelnen Segmenten und keine Verläufe oder Zierelemente mehr
+- Neue Einstellungsseite „Aussehen“: helles, dunkles oder System-Farbschema, tiefes Schwarz,
+  Grundton der Flächen, zehn Akzentfarben oder ein eigener Farbton, Schrift, Größe (90 bis 125 %),
+  Dichte, eckige bis runde Ecken und Animationen an oder aus
+- Die Leute in deinem Channel lassen sich als Kacheln oder als Liste mit Signallampe anzeigen
+- Der Startbildschirm zeigt die Lesezeichen als Liste am linken Rand, dort wo später die Channels stehen
+- Die Einstellungen haben eine Seitenleiste statt Reitern
+- Das Fenster startet in der Farbe des gewählten Schemas, statt kurz weiß aufzublitzen
+
 ## 0.3.1
 
 - Kurze Aussetzer im Audiopuffer schalten Mikrofon und Ton nicht mehr ab
