@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.1
+
+- Kurze Aussetzer im Audiopuffer schalten Mikrofon und Ton nicht mehr ab
+  (vorher erschien „A buffer underrun or overrun occurred“ und das Mikrofon war weg)
+- Nachhall läuft nur noch einmal: ein zweiter Start holt das offene Fenster nach vorn, statt sich
+  mit derselben Identität ein zweites Mal zu verbinden
+- Verständliche Meldung, wenn du mit deiner Identität schon auf dem Server verbunden bist
+
 ## 0.3.0
 
 - Deine TeamSpeak-Identität lässt sich übernehmen: Nachhall findet die Identitäten aus TeamSpeak 6 und

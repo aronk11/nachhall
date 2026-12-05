@@ -471,6 +471,15 @@ fn main() {
 	tracing_subscriber::fmt::init();
 
 	tauri::Builder::default()
+		// Starting Nachhall again brings the open window forward. Two copies would
+		// connect with the same identity, and servers refuse that as a clone.
+		.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+			if let Some(window) = app.get_webview_window("main") {
+				let _ = window.unminimize();
+				let _ = window.show();
+				let _ = window.set_focus();
+			}
+		}))
 		.plugin(tauri_plugin_updater::Builder::new().build())
 		.manage(updater::UpdateState::default())
 		.plugin(tauri_plugin_opener::init())

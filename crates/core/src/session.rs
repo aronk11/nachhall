@@ -258,7 +258,7 @@ impl Runner {
 		self.set_transmitting(false);
 		self.capture_retry = Some(Instant::now() + AUDIO_RETRY);
 		if !std::mem::replace(&mut self.capture_failed, true) {
-			self.error(format!("Microphone: {reason}"));
+			self.error(format!("Mikrofon: {reason}"));
 		}
 	}
 
@@ -266,7 +266,7 @@ impl Runner {
 		self.playback = Playback::disabled();
 		self.playback_retry = Some(Instant::now() + AUDIO_RETRY);
 		if !std::mem::replace(&mut self.playback_failed, true) {
-			self.error(format!("Audio output: {reason}"));
+			self.error(format!("Audioausgabe: {reason}"));
 		}
 	}
 

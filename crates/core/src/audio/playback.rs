@@ -119,7 +119,11 @@ where
 		config,
 		move |data: &mut [T], _: &cpal::OutputCallbackInfo| output.fill(data),
 		move |error| {
-			let _ = err_tx.send(PlaybackMsg::Failed(error.to_string()));
+			if super::is_fatal(&error) {
+				let _ = err_tx.send(PlaybackMsg::Failed(error.to_string()));
+			} else {
+				tracing::debug!(%error, "audio output glitch");
+			}
 		},
 		None,
 	)

@@ -108,7 +108,7 @@ Das TeamSpeak-Protokoll selbst kommt von [tsclientlib](https://github.com/ReSpea
 
 ## Was geprüft ist
 
-- 30 automatische Tests: Channel-Reihenfolge, Spacer, Resampler, Sprach-Gate, Tastenkürzel,
+- 31 automatische Tests: Channel-Reihenfolge, Spacer, Resampler, Sprach-Gate, Tastenkürzel,
   Opus hin und zurück durch den Mixer, Lautstärken, Identität, TeamSpeak-Identitäten lesen, Einstellungen
 - Der Fehlerpfad „Server nicht erreichbar“ und „kein Audiogerät“ lief real durch
 - Die Oberfläche wurde mit dem Schein-Server im Browser durchgeklickt

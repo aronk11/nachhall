@@ -89,6 +89,7 @@ const ERROR_HINTS = [
   [/resolve|dns/i, "Die Adresse konnte nicht gefunden werden."],
   [/password/i, "Das Passwort stimmt nicht."],
   [/\bbann?ed\b|\bban\b/i, "Du bist auf diesem Server gesperrt."],
+  [/too.?many.?clones/i, "Du bist mit dieser Identität dort schon verbunden – in TeamSpeak oder einem zweiten Nachhall-Fenster. Trenne dich dort zuerst."],
   [/max.?clients|server.?is.?full/i, "Der Server ist voll."],
   [/nickname.{0,12}in.?use/i, "Dieser Nickname ist dort schon vergeben."],
   [/flood/i, "Zu viele Anfragen. Warte einen Moment."],

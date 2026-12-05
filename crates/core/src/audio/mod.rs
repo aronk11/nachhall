@@ -33,6 +33,14 @@ pub enum AudioError {
 	Opus(#[from] audiopus::Error),
 }
 
+/// Whether a stream error means the stream is dead. cpal also reports glitches
+/// (buffer under-/overruns), a followed default-device switch and a refused
+/// real-time priority this way; the stream keeps running after those.
+pub(crate) fn is_fatal(error: &cpal::Error) -> bool {
+	use cpal::ErrorKind::*;
+	!matches!(error.kind(), Xrun | DeviceChanged | RealtimeDenied)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum TransmitMode {
@@ -167,6 +175,14 @@ pub(crate) fn find_device(id: Option<&str>, input: bool) -> Result<cpal::Device,
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn glitches_do_not_kill_a_stream() {
+		assert!(!is_fatal(&cpal::ErrorKind::Xrun.into()));
+		assert!(!is_fatal(&cpal::ErrorKind::DeviceChanged.into()));
+		assert!(is_fatal(&cpal::ErrorKind::DeviceNotAvailable.into()));
+		assert!(is_fatal(&cpal::ErrorKind::StreamInvalidated.into()));
+	}
 
 	#[test]
 	fn settings_clamp_and_reject_nan() {

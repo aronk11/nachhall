@@ -95,7 +95,11 @@ where
 			pipeline.feed(data.iter().map(|s| f32::from_sample(*s)));
 		},
 		move |error| {
-			let _ = err_tx.send(CaptureMsg::Failed(error.to_string()));
+			if super::is_fatal(&error) {
+				let _ = err_tx.send(CaptureMsg::Failed(error.to_string()));
+			} else {
+				tracing::debug!(%error, "microphone glitch");
+			}
 		},
 		None,
 	)
