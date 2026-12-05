@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Nachhall</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<svg class="sprite" aria-hidden="true">
+  <symbol id="i-mark" viewBox="0 0 24 24"><circle cx="6.5" cy="12" r="1.6" fill="currentColor" stroke="none"/><path d="M10 8.6a5 5 0 0 1 0 6.8"/><path d="M13.2 6a9 9 0 0 1 0 12" opacity=".6"/><path d="M16.4 3.6a13 13 0 0 1 0 16.8" opacity=".3"/></symbol>
+  <symbol id="i-mic" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></symbol>
+  <symbol id="i-mic-off" viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/><path d="M4 3.5l16 17" class="slash"/></symbol>
+  <symbol id="i-sound" viewBox="0 0 24 24"><path d="M4 14v-2a8 8 0 0 1 16 0v2"/><rect x="3" y="14" width="4" height="6" rx="1.5"/><rect x="17" y="14" width="4" height="6" rx="1.5"/></symbol>
+  <symbol id="i-sound-off" viewBox="0 0 24 24"><path d="M4 14v-2a8 8 0 0 1 16 0v2"/><rect x="3" y="14" width="4" height="6" rx="1.5"/><rect x="17" y="14" width="4" height="6" rx="1.5"/><path d="M4 3.5l16 17" class="slash"/></symbol>
+  <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="2.4"/><circle cx="8" cy="17" r="2.4"/></symbol>
+  <symbol id="i-power" viewBox="0 0 24 24"><path d="M12 3v8"/><path d="M6.6 6.8a7.6 7.6 0 1 0 10.8 0"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8.5 11V8a3.5 3.5 0 0 1 7 0v3"/></symbol>
+  <symbol id="i-channel" viewBox="0 0 24 24"><path d="M4 10v4h3l5 4V6l-5 4H4z"/><path d="M16 9.2a4 4 0 0 1 0 5.6"/></symbol>
+  <symbol id="i-send" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+  <symbol id="i-min" viewBox="0 0 24 24"><path d="M6 12h12"/></symbol>
+  <symbol id="i-max" viewBox="0 0 24 24"><rect x="6.5" y="6.5" width="11" height="11" rx="1.5"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.6-4.6"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-message" viewBox="0 0 24 24"><path d="M5 5h14a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-8l-4 4v-4H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1z"/></symbol>
+  <symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 16v-5a6 6 0 0 1 12 0v5l1.5 2h-15L6 16z"/><path d="M10 20.5a2 2 0 0 0 4 0"/></symbol>
+  <symbol id="i-enter" viewBox="0 0 24 24"><path d="M14 5h4a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1h-4"/><path d="M4 12h10M10 8l4 4-4 4"/></symbol>
+  <symbol id="i-rec" viewBox="0 0 24 24"><circle cx="12" cy="12" r="5" fill="currentColor" stroke="none"/></symbol>
+</svg>
+
+<div id="app" data-view="connect">
+  <header class="titlebar" data-tauri-drag-region>
+    <div class="brand" data-tauri-drag-region>
+      <svg class="ic mark"><use href="#i-mark"/></svg>
+      <span data-tauri-drag-region>Nachhall</span>
+    </div>
+    <div class="tb-server" id="tb-server" data-tauri-drag-region></div>
+    <div class="tb-right">
+      <div class="ping" id="ping" hidden></div>
+      <div class="wincontrols" id="wincontrols" hidden>
+        <button class="wc" data-action="win-min" aria-label="Minimieren"><svg class="ic"><use href="#i-min"/></svg></button>
+        <button class="wc" data-action="win-max" aria-label="Maximieren"><svg class="ic"><use href="#i-max"/></svg></button>
+        <button class="wc wc-close" data-action="win-close" aria-label="Schließen"><svg class="ic"><use href="#i-x"/></svg></button>
+      </div>
+    </div>
+  </header>
+
+  <main class="connect" id="connect-view"></main>
+
+  <main class="session" id="session-view" hidden>
+    <aside class="sidebar">
+      <div class="side-head">
+        <div class="server-name" id="server-name"></div>
+        <div class="server-meta" id="server-meta"></div>
+      </div>
+      <label class="filter">
+        <svg class="ic"><use href="#i-search"/></svg>
+        <input id="filter" type="search" placeholder="Channel oder Person suchen" autocomplete="off" spellcheck="false">
+      </label>
+      <nav class="tree" id="tree" aria-label="Channels"></nav>
+      <div class="self" id="self"></div>
+    </aside>
+
+    <section class="stage">
+      <div class="banner" id="banner" hidden></div>
+      <header class="stage-head" id="stage-head"></header>
+      <div class="tiles" id="tiles"></div>
+    </section>
+
+    <aside class="chat">
+      <div class="chat-tabs" id="chat-tabs" role="tablist"></div>
+      <div class="messages" id="messages" aria-live="polite"></div>
+      <form class="composer" id="composer">
+        <input id="composer-input" type="text" maxlength="900" autocomplete="off" placeholder="Nachricht schreiben">
+        <button type="submit" class="icon-btn accent" aria-label="Senden"><svg class="ic"><use href="#i-send"/></svg></button>
+      </form>
+    </aside>
+  </main>
+
+  <div id="menu-root"></div>
+  <div id="modal-root"></div>
+  <div class="toasts" id="toasts" aria-live="assertive"></div>
+</div>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>

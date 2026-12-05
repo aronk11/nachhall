@@ -1,0 +1,631 @@
+//! One connection to a TeamSpeak server, running on its own thread.
+//!
+//! The session owns the [`tsclientlib::Connection`] and both audio streams.
+//! Neither is `Send` on every platform, so they live together on a dedicated
+//! thread with a single-threaded runtime; the outside talks to it through
+//! [`Command`]s and hears back through [`UiEvent`]s.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use futures::StreamExt;
+use serde::Deserialize;
+use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
+use tokio::time::{Instant, MissedTickBehavior};
+use tracing::{debug, warn};
+use tsclientlib::events::{Event, PropertyId, PropertyValue};
+use tsclientlib::prelude::*;
+use tsclientlib::{
+	data, AudioEvent, ChannelId, ClientId, ClientType, Connection, DisconnectOptions, MaxClients,
+	MessageTarget, StreamItem,
+};
+
+use crate::audio::capture::{Capture, CaptureMsg};
+use crate::audio::playback::{Playback, PlaybackMsg};
+use crate::audio::AudioSettings;
+use crate::model::*;
+use crate::{identity, tree};
+
+/// How often queued UI updates (snapshot, mic level) are flushed.
+const TICK: Duration = Duration::from_millis(50);
+/// Ticks between network statistics updates (1 s).
+const STATS_EVERY: u32 = 20;
+/// Delay before a failed audio device is opened again.
+const AUDIO_RETRY: Duration = Duration::from_secs(3);
+/// How long to wait for the server to acknowledge our disconnect.
+const DISCONNECT_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Everything needed to open a connection.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConnectConfig {
+	/// Host name, `host:port`, IP or TSDNS/SRV name.
+	pub address: String,
+	pub nickname: String,
+	#[serde(default)]
+	pub server_password: Option<String>,
+	/// Path of the channel to join, e.g. `Lobby/AFK`. Default channel if `None`.
+	#[serde(default)]
+	pub channel: Option<String>,
+	#[serde(default)]
+	pub channel_password: Option<String>,
+	/// Where the identity is stored. Filled in by the application.
+	#[serde(skip)]
+	pub identity_path: PathBuf,
+	#[serde(default)]
+	pub input_device: Option<String>,
+	#[serde(default)]
+	pub output_device: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub enum Command {
+	Disconnect,
+	JoinChannel { channel_id: u64, password: Option<String> },
+	SendMessage { target: ChatTarget, text: String },
+	Poke { client_id: u16, text: String },
+	SetMicMuted(bool),
+	SetSoundMuted(bool),
+	/// `Some(message)` marks us away (the message may be empty), `None` returns.
+	SetAway(Option<String>),
+	SetNickname(String),
+	SetClientVolume { client_id: u16, volume: f32 },
+	/// Switches audio devices; `None` selects the system default.
+	SetDevices { input: Option<String>, output: Option<String> },
+}
+
+type EventSink = Arc<dyn Fn(UiEvent) + Send + Sync>;
+
+/// Handle to a running session. Dropping it disconnects.
+pub struct Session {
+	tx: UnboundedSender<Command>,
+	thread: Option<JoinHandle<()>>,
+}
+
+impl Session {
+	/// Starts connecting. Progress and failures arrive as [`UiEvent::Status`].
+	pub fn connect(
+		config: ConnectConfig, settings: Arc<AudioSettings>,
+		on_event: impl Fn(UiEvent) + Send + Sync + 'static,
+	) -> std::io::Result<Self> {
+		let (tx, rx) = mpsc::unbounded_channel();
+		let sink: EventSink = Arc::new(on_event);
+		let thread = std::thread::Builder::new().name("nachhall-session".into()).spawn(move || {
+			let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build();
+			let detail = match runtime {
+				Ok(rt) => rt.block_on(run(config, settings, rx, sink.clone())).err(),
+				Err(e) => Some(format!("could not start runtime: {e}")),
+			};
+			sink(UiEvent::Status { state: ConnState::Disconnected, detail });
+		})?;
+		Ok(Self { tx, thread: Some(thread) })
+	}
+
+	/// Queues a command. Returns `false` if the session has already ended.
+	pub fn send(&self, command: Command) -> bool { self.tx.send(command).is_ok() }
+
+	pub fn is_running(&self) -> bool { self.thread.as_ref().is_some_and(|t| !t.is_finished()) }
+}
+
+impl Drop for Session {
+	fn drop(&mut self) {
+		let _ = self.tx.send(Command::Disconnect);
+		// Detach: the thread says goodbye to the server and exits on its own.
+		// Joining here would freeze the caller (the UI) for up to two seconds.
+		self.thread.take();
+	}
+}
+
+struct Runner {
+	con: Connection,
+	config: ConnectConfig,
+	settings: Arc<AudioSettings>,
+	sink: EventSink,
+
+	playback: Playback,
+	capture: Option<Capture>,
+	capture_tx: UnboundedSender<CaptureMsg>,
+	playback_tx: UnboundedSender<PlaybackMsg>,
+	capture_retry: Option<Instant>,
+	playback_retry: Option<Instant>,
+	/// Whether the current device failure was already reported, so the
+	/// silent retries do not repeat the same error every few seconds.
+	capture_failed: bool,
+	playback_failed: bool,
+
+	connected: bool,
+	/// Set once the first snapshot went out; before that, joins are the
+	/// initial client list and not news.
+	announce: bool,
+	dirty: bool,
+	mic_level: f32,
+	transmitting: bool,
+	ticks: u32,
+}
+
+async fn run(
+	config: ConnectConfig, settings: Arc<AudioSettings>, mut commands: UnboundedReceiver<Command>,
+	sink: EventSink,
+) -> Result<(), String> {
+	sink(UiEvent::Status { state: ConnState::Connecting, detail: None });
+
+	let id = identity::load_or_create(&config.identity_path).map_err(|e| e.to_string())?;
+	let mut options = Connection::build(config.address.clone())
+		.name(config.nickname.clone())
+		.identity(id)
+		.input_muted(settings.mic_muted())
+		.output_muted(settings.sound_muted());
+	if let Some(p) = config.server_password.clone().filter(|p| !p.is_empty()) {
+		options = options.password(p);
+	}
+	if let Some(c) = config.channel.clone().filter(|c| !c.is_empty()) {
+		options = options.channel(c);
+	}
+	if let Some(p) = config.channel_password.clone().filter(|p| !p.is_empty()) {
+		options = options.channel_password(p);
+	}
+	let con = options.connect().map_err(|e| e.to_string())?;
+
+	let (capture_tx, mut capture_rx) = mpsc::unbounded_channel();
+	let (playback_tx, mut playback_rx) = mpsc::unbounded_channel();
+	let mut runner = Runner {
+		con,
+		config,
+		settings,
+		sink,
+		playback: Playback::disabled(),
+		capture: None,
+		capture_tx,
+		playback_tx,
+		capture_retry: None,
+		playback_retry: None,
+		capture_failed: false,
+		playback_failed: false,
+		connected: false,
+		announce: false,
+		dirty: false,
+		mic_level: 0.0,
+		transmitting: false,
+		ticks: 0,
+	};
+	runner.open_playback();
+	runner.open_capture();
+
+	let mut tick = tokio::time::interval(TICK);
+	tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
+
+	loop {
+		tokio::select! {
+			item = async { runner.con.events().next().await } => match item {
+				Some(Ok(item)) => runner.on_stream_item(item),
+				Some(Err(e)) => return Err(e.to_string()),
+				None => return Ok(()),
+			},
+			command = commands.recv() => match command {
+				// The handle was dropped or asked us to leave.
+				None | Some(Command::Disconnect) => break,
+				Some(command) => runner.on_command(command),
+			},
+			Some(msg) = capture_rx.recv() => runner.on_capture(msg),
+			Some(msg) = playback_rx.recv() => runner.on_playback(msg),
+			_ = tick.tick() => runner.on_tick(),
+		}
+	}
+
+	// Leave politely so others see "left" instead of a timeout.
+	if runner.con.disconnect(DisconnectOptions::new()).is_ok() {
+		let drain = async { while runner.con.events().next().await.is_some() {} };
+		let _ = tokio::time::timeout(DISCONNECT_TIMEOUT, drain).await;
+	}
+	Ok(())
+}
+
+impl Runner {
+	fn emit(&self, event: UiEvent) { (self.sink)(event) }
+
+	fn error(&self, message: impl Into<String>) { self.emit(UiEvent::Error { message: message.into() }) }
+
+	fn own_id(&self) -> Option<ClientId> { self.con.get_state().ok().map(|s| s.own_client) }
+
+	fn open_playback(&mut self) {
+		self.playback_retry = None;
+		let device = self.config.output_device.as_deref();
+		match Playback::start(device, self.settings.clone(), self.playback_tx.clone()) {
+			Ok(p) => {
+				self.playback = p;
+				self.playback_failed = false;
+			}
+			Err(e) => self.playback_lost(e.to_string()),
+		}
+	}
+
+	fn open_capture(&mut self) {
+		self.capture_retry = None;
+		let device = self.config.input_device.as_deref();
+		match Capture::start(device, self.settings.clone(), self.capture_tx.clone()) {
+			Ok(c) => {
+				self.capture = Some(c);
+				self.capture_failed = false;
+			}
+			Err(e) => self.capture_lost(e.to_string()),
+		}
+	}
+
+	fn capture_lost(&mut self, reason: String) {
+		self.capture = None;
+		self.set_transmitting(false);
+		self.capture_retry = Some(Instant::now() + AUDIO_RETRY);
+		if !std::mem::replace(&mut self.capture_failed, true) {
+			self.error(format!("Microphone: {reason}"));
+		}
+	}
+
+	fn playback_lost(&mut self, reason: String) {
+		self.playback = Playback::disabled();
+		self.playback_retry = Some(Instant::now() + AUDIO_RETRY);
+		if !std::mem::replace(&mut self.playback_failed, true) {
+			self.error(format!("Audio output: {reason}"));
+		}
+	}
+
+	fn on_stream_item(&mut self, item: StreamItem) {
+		match item {
+			StreamItem::BookEvents(events) => {
+				if !self.connected && self.con.get_state().is_ok() {
+					self.on_connected();
+				}
+				for event in events {
+					self.on_book_event(event);
+				}
+				self.dirty = true;
+			}
+			StreamItem::Audio(packet) => {
+				if let Some(id) = self.playback.handle_packet(packet) {
+					self.emit(UiEvent::Talking { client_id: id.0, talking: true });
+				}
+			}
+			StreamItem::DisconnectedTemporarily(reason) => {
+				self.connected = false;
+				self.announce = false;
+				self.set_transmitting(false);
+				self.playback.reset();
+				self.emit(UiEvent::Status {
+					state: ConnState::Reconnecting,
+					detail: Some(format!("{reason:?}")),
+				});
+			}
+			StreamItem::MessageResult(_, Err(e)) => self.error(e.to_string()),
+			StreamItem::IdentityLevelIncreasing(level) => {
+				self.emit(UiEvent::Status {
+					state: ConnState::Connecting,
+					detail: Some(format!("identity level {level}")),
+				});
+			}
+			StreamItem::IdentityLevelIncreased => {
+				// Keep the improved identity, otherwise the work is redone on every connect.
+				if let Some(id) = self.con.get_options().get_identity() {
+					if let Err(e) = identity::save(&self.config.identity_path, id) {
+						warn!(error = %e, "Failed to save identity");
+					}
+				}
+			}
+			StreamItem::AudioChange(AudioEvent::CanSendAudio(false)) => self.set_transmitting(false),
+			_ => {}
+		}
+	}
+
+	fn on_connected(&mut self) {
+		self.connected = true;
+		self.emit(UiEvent::Status { state: ConnState::Connected, detail: None });
+		// Without subscribing we would only see the clients in our own channel.
+		let subscribe = self.con.get_state().map(|s| s.server.set_subscribed(true));
+		if let Ok(cmd) = subscribe {
+			if let Err(e) = cmd.send(&mut self.con) {
+				debug!(error = %e, "Failed to subscribe to channels");
+			}
+		}
+	}
+
+	fn on_book_event(&mut self, event: Event) {
+		let Ok(state) = self.con.get_state() else { return };
+		let own = state.own_client;
+		let own_channel = state.clients.get(&own).map(|c| c.channel);
+		match event {
+			Event::Message { target, invoker, message } => {
+				let target = match target {
+					MessageTarget::Server => ChatTarget::Server,
+					MessageTarget::Channel => ChatTarget::Channel,
+					// The conversation is keyed by the other side, also for our own echo.
+					MessageTarget::Client(other) => {
+						ChatTarget::Client(if invoker.id == own { other.0 } else { invoker.id.0 })
+					}
+					MessageTarget::Poke(_) => {
+						self.emit(UiEvent::Activity {
+							kind: ActivityKind::Poke,
+							client_id: invoker.id.0,
+							name: invoker.name,
+							detail: Some(message),
+						});
+						return;
+					}
+				};
+				self.emit(UiEvent::Chat(ChatMessage {
+					target,
+					from_id: invoker.id.0,
+					own: invoker.id == own,
+					from_name: invoker.name,
+					text: message,
+				}));
+			}
+			Event::PropertyAdded { id: PropertyId::Client(id), .. } if self.announce && id != own => {
+				if let Some(client) = state.clients.get(&id) {
+					let kind = if Some(client.channel) == own_channel {
+						ActivityKind::JoinedChannel
+					} else {
+						ActivityKind::Connected
+					};
+					let detail = state.channels.get(&client.channel).map(|c| c.name.clone());
+					self.emit(UiEvent::Activity { kind, client_id: id.0, name: client.name.clone(), detail });
+				}
+			}
+			Event::PropertyRemoved { id: PropertyId::Client(id), old: PropertyValue::Client(client), .. } => {
+				self.playback.forget_client(id);
+				self.emit(UiEvent::Talking { client_id: id.0, talking: false });
+				if self.announce && id != own {
+					let kind = if Some(client.channel) == own_channel {
+						ActivityKind::LeftChannel
+					} else {
+						ActivityKind::Disconnected
+					};
+					self.emit(UiEvent::Activity { kind, client_id: id.0, name: client.name, detail: None });
+				}
+			}
+			Event::PropertyChanged {
+				id: PropertyId::ClientChannel(id),
+				old: PropertyValue::ChannelId(old),
+				..
+			} if self.announce && id != own => {
+				let Some(client) = state.clients.get(&id) else { return };
+				let kind = if Some(client.channel) == own_channel {
+					ActivityKind::JoinedChannel
+				} else if Some(old) == own_channel {
+					ActivityKind::LeftChannel
+				} else {
+					return;
+				};
+				let detail = state.channels.get(&client.channel).map(|c| c.name.clone());
+				self.emit(UiEvent::Activity { kind, client_id: id.0, name: client.name.clone(), detail });
+			}
+			_ => {}
+		}
+	}
+
+	fn on_command(&mut self, command: Command) {
+		// Local settings apply even while (re)connecting.
+		match &command {
+			Command::SetMicMuted(m) => self.settings.set_mic_muted(*m),
+			Command::SetSoundMuted(m) => self.settings.set_sound_muted(*m),
+			Command::SetClientVolume { client_id, volume } => {
+				self.playback.set_client_volume(ClientId(*client_id), *volume);
+				self.dirty = true;
+				return;
+			}
+			Command::SetDevices { input, output } => {
+				if self.config.input_device != *input || self.capture.is_none() {
+					self.config.input_device = input.clone();
+					self.capture = None;
+					self.capture_failed = false;
+					self.open_capture();
+				}
+				if self.config.output_device != *output || self.playback.is_disabled() {
+					self.config.output_device = output.clone();
+					self.playback_failed = false;
+					self.open_playback();
+				}
+				return;
+			}
+			_ => {}
+		}
+
+		let Ok(state) = self.con.get_state() else {
+			if !matches!(command, Command::SetMicMuted(_) | Command::SetSoundMuted(_)) {
+				self.error("Not connected");
+			}
+			return;
+		};
+		let own = state.own_client;
+		let result = match command {
+			Command::JoinChannel { channel_id, password } => match state.clients.get(&own) {
+				Some(me) => {
+					let cmd = me.client_move(ChannelId(channel_id));
+					match password.as_deref().filter(|p| !p.is_empty()) {
+						Some(p) => cmd.set_password(p).send_with_result(&mut self.con),
+						None => cmd.send_with_result(&mut self.con),
+					}
+				}
+				None => return,
+			},
+			Command::SendMessage { target, text } => {
+				let target = match target {
+					ChatTarget::Server => MessageTarget::Server,
+					ChatTarget::Channel => MessageTarget::Channel,
+					ChatTarget::Client(id) => MessageTarget::Client(ClientId(id)),
+				};
+				state.send_message(target, &text).send_with_result(&mut self.con)
+			}
+			Command::Poke { client_id, text } => state
+				.send_message(MessageTarget::Poke(ClientId(client_id)), &text)
+				.send_with_result(&mut self.con),
+			Command::SetMicMuted(muted) => {
+				state.client_update().set_input_muted(muted).send_with_result(&mut self.con)
+			}
+			Command::SetSoundMuted(muted) => {
+				state.client_update().set_output_muted(muted).send_with_result(&mut self.con)
+			}
+			Command::SetAway(message) => {
+				state.client_update().set_away(message.as_deref()).send_with_result(&mut self.con)
+			}
+			Command::SetNickname(name) => {
+				state.client_update().set_name(&name).send_with_result(&mut self.con)
+			}
+			Command::Disconnect | Command::SetClientVolume { .. } | Command::SetDevices { .. } => return,
+		};
+		if let Err(e) = result {
+			self.error(e.to_string());
+		}
+	}
+
+	fn on_capture(&mut self, msg: CaptureMsg) {
+		match msg {
+			CaptureMsg::Frame { level, transmitting, packet } => {
+				self.mic_level = self.mic_level.max(level);
+				// The server drops audio while we are muted, away or lack talk
+				// power, so do not claim to be talking then.
+				let can_send = self.connected && self.con.can_send_audio();
+				if let Some(packet) = packet {
+					if can_send {
+						if let Err(e) = self.con.send_audio(packet) {
+							debug!(error = %e, "Failed to send audio");
+						}
+					}
+				}
+				self.set_transmitting(transmitting && can_send);
+			}
+			CaptureMsg::Failed(e) => self.capture_lost(e),
+		}
+	}
+
+	fn on_playback(&mut self, msg: PlaybackMsg) {
+		match msg {
+			PlaybackMsg::Stopped(id) => self.emit(UiEvent::Talking { client_id: id.0, talking: false }),
+			PlaybackMsg::Failed(e) => self.playback_lost(e),
+		}
+	}
+
+	fn set_transmitting(&mut self, transmitting: bool) {
+		if self.transmitting != transmitting {
+			self.transmitting = transmitting;
+			if let Some(own) = self.own_id() {
+				self.emit(UiEvent::Talking { client_id: own.0, talking: transmitting });
+			}
+		}
+	}
+
+	fn on_tick(&mut self) {
+		let now = Instant::now();
+		if self.capture_retry.is_some_and(|t| t <= now) {
+			self.open_capture();
+		}
+		if self.playback_retry.is_some_and(|t| t <= now) {
+			self.open_playback();
+		}
+
+		self.emit(UiEvent::Mic { level: self.mic_level, transmitting: self.transmitting });
+		self.mic_level = 0.0;
+
+		if self.dirty && self.connected {
+			if let Ok(state) = self.con.get_state() {
+				let snapshot = snapshot(state, &self.playback);
+				self.emit(UiEvent::Snapshot(Box::new(snapshot)));
+				self.dirty = false;
+				self.announce = true;
+			}
+		}
+
+		self.ticks = self.ticks.wrapping_add(1);
+		if self.connected && self.ticks % STATS_EVERY == 0 {
+			if let Ok(stats) = self.con.get_network_stats() {
+				self.emit(UiEvent::Stats {
+					ping_ms: stats.rtt.as_secs_f32() * 1000.0,
+					packet_loss: stats.get_packetloss_s2c_total(),
+				});
+			}
+		}
+	}
+}
+
+fn snapshot(state: &data::Connection, playback: &Playback) -> Snapshot {
+	let nodes: Vec<tree::Node> = state
+		.channels
+		.values()
+		.map(|c| tree::Node { id: c.id.0, parent: c.parent.0, order: c.order.0 })
+		.collect();
+	let channels = tree::order_channels(&nodes)
+		.into_iter()
+		.filter_map(|(id, depth)| {
+			let c = state.channels.get(&ChannelId(id))?;
+			Some(ChannelInfo {
+				id,
+				parent: c.parent.0,
+				depth,
+				spacer: tree::parse_spacer(&c.name, c.parent.0),
+				name: c.name.clone(),
+				topic: c.topic.clone().filter(|t| !t.is_empty()),
+				has_password: c.has_password.unwrap_or(false),
+				is_default: c.is_default.unwrap_or(false),
+				max_clients: match c.max_clients {
+					Some(MaxClients::Limited(n)) => Some(n),
+					_ => None,
+				},
+				needed_talk_power: c.needed_talk_power.unwrap_or(0),
+				subscribed: c.subscribed,
+			})
+		})
+		.collect();
+
+	let mut clients: Vec<ClientInfo> = state
+		.clients
+		.values()
+		.map(|c| {
+			let mut groups: Vec<_> = c
+				.server_groups
+				.iter()
+				.filter(|g| **g != state.server.default_server_group)
+				.filter_map(|g| state.server_groups.get(g))
+				.collect();
+			groups.sort_by_key(|g| (g.sort_id, g.id.0));
+			ClientInfo {
+				id: c.id.0,
+				channel: c.channel.0,
+				name: c.name.clone(),
+				input_muted: c.input_muted,
+				output_muted: c.output_muted,
+				input_hardware: c.input_hardware_enabled,
+				output_hardware: c.output_hardware_enabled,
+				away: c.away_message.clone(),
+				is_recording: c.is_recording,
+				is_priority_speaker: c.is_priority_speaker,
+				is_channel_commander: c.is_channel_commander,
+				is_query: matches!(c.client_type, ClientType::Query { .. }),
+				talk_power: c.talk_power,
+				country: c.country_code.clone(),
+				server_groups: groups.into_iter().map(|g| g.name.clone()).collect(),
+				volume: playback.client_volume(c.id),
+			}
+		})
+		.collect();
+	// TeamSpeak's order inside a channel: talk power first, then name.
+	clients.sort_by(|a, b| {
+		b.talk_power
+			.cmp(&a.talk_power)
+			.then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+			.then_with(|| a.id.cmp(&b.id))
+	});
+
+	let own_channel_id = state.clients.get(&state.own_client).map_or(0, |c| c.channel.0);
+	Snapshot {
+		server: ServerInfo {
+			name: state.server.name.clone(),
+			welcome_message: state.server.welcome_message.clone(),
+			platform: state.server.platform.clone(),
+			version: state.server.version.clone(),
+			max_clients: state.server.max_clients,
+		},
+		own_client_id: state.own_client.0,
+		own_channel_id,
+		channels,
+		clients,
+	}
+}
