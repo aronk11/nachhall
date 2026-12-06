@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.8.0
+
+- Neu: Rechte-Editor. Das Schild neben dem Servernamen öffnet ihn; er zeigt Servergruppen,
+  Channelgruppen, Channels und Personen und was dort gesetzt ist
+- Zwei Ansichten: „Einfach“ mit den gängigen Rechten in klaren Worten und Schaltern, „Erweitert“ mit
+  allen Rechten des Servers, Wert, Negiert, Skip und Vergabe, mit Suche und „Nur gesetzte“
+- „Nur was ich ändern darf“: Nachhall fragt den Server, was für dich gilt, und blendet Gruppen und
+  Rechte aus, die er dir ohnehin verweigern würde. Abschaltbar, dann siehst du alles und das
+  Gesperrte ist ausgegraut
+- „Meine Rechte“ und „Was gilt“ bei jeder Person: alle Gruppen und Einzelrechte zusammengerechnet,
+  mit der Angabe, woher jeder Wert kommt
+- Ränge vergeben: Servergruppen einer Person per Schalter, Channelgruppe per Auswahl, Mitgliederliste
+  je Servergruppe. Erreichbar auch über das Kontextmenü und das Profil einer Person
+- Rechte einer Person wahlweise überall oder nur in einem Channel; Rechte eines Channels über sein
+  Kontextmenü
+- Gruppen anlegen, umbenennen und löschen (löschen nur, solange sie keine Mitglieder haben)
+- Lehnt der Server etwas ab, sagt Nachhall warum und welches Recht dafür fehlt
+
 ## 0.7.0
 
 - Neu: Avatare. Wer auf dem Server ein Profilbild hat, erscheint damit im Channel-Baum, auf den Kacheln

@@ -2,6 +2,8 @@
 // browser instead of inside the app. It plays a small, made-up server so the
 // interface can be developed and looked at without a TeamSpeak server.
 
+import { createPermMock } from "./mock-perms.js";
+
 const CHANNELS = [
   { id: 1, parent: 0, name: "[cspacer0]Feierabend", spacer: { align: "center", text: "Feierabend", line: false } },
   { id: 2, parent: 0, name: "Lobby", isDefault: true, topic: "Erst mal ankommen." },
@@ -20,7 +22,8 @@ const CHANNELS = [
 const SERVER_GROUPS = [
   { id: 6, name: "Admin", icon: 300, sortId: 10 },
   { id: 7, name: "Stammgast", icon: 4001, sortId: 20 },
-  { id: 9, name: "Bot", icon: 4002, sortId: 30, nameMode: "before" },
+  // Asks for more than the user of the preview has: this one cannot be edited.
+  { id: 9, name: "Bot", icon: 4002, sortId: 30, nameMode: "before", needed: 100 },
   { id: 8, name: "Gast", icon: 0, sortId: 90 },
 ];
 const CHANNEL_GROUPS = [
@@ -29,7 +32,7 @@ const CHANNEL_GROUPS = [
 ];
 const group = (g) => ({
   id: g.id, name: g.name, icon: g.icon, sortId: g.sortId, nameMode: g.nameMode ?? "none", regular: true,
-  neededModifyPower: 75, neededMemberAddPower: 50, neededMemberRemovePower: 50,
+  neededModifyPower: g.needed ?? 75, neededMemberAddPower: g.needed ?? 50, neededMemberRemovePower: g.needed ?? 50,
 });
 
 /** A small made-up picture, the way the backend hands over avatars and icons. */
@@ -38,7 +41,7 @@ function fakePicture(kind, key) {
   const hue = (n * 47) % 360;
   const svg = kind === "avatar"
     ? `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" fill="hsl(${hue} 45% 32%)"/><circle cx="32" cy="25" r="12" fill="hsl(${hue} 60% 78%)"/><path d="M8 64a24 24 0 0 1 48 0z" fill="hsl(${hue} 60% 78%)"/></svg>`
-    : `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M8 1l2 4.6 5 .5-3.800 3.300 1.200 4.900L8 11.700l-4.400 2.600 1.200-4.900L1 6.100l5-.5z" fill="hsl(${hue} 80% 60%)"/></svg>`;
+    : `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M8 1l2 4.6 5 .5-3.8 3.3 1.2 4.9L8 11.7l-4.4 2.6 1.2-4.9L1 6.1l5-.5z" fill="hsl(${hue} 80% 60%)"/></svg>`;
   return `data:image/svg+xml;base64,${btoa(svg)}`;
 }
 
@@ -98,6 +101,8 @@ export function createMock() {
   const every = (ms, fn) => timers.push(setInterval(fn, ms));
   const stop = () => { timers.forEach((t) => { clearTimeout(t); clearInterval(t); }); timers = []; };
 
+  const groupIds = (c) => [...(c.groups ?? []).map((name) => SERVER_GROUPS.find((g) => g.name === name)?.id).filter(Boolean), 8];
+
   const snapshot = () => {
     const depth = (c) => (c.parent ? 1 + depth(CHANNELS.find((p) => p.id === c.parent)) : 0);
     const me = clients.find((c) => c.id === OWN);
@@ -123,8 +128,8 @@ export function createMock() {
         away: c.away ?? null, isRecording: !!c.isRecording,
         isPrioritySpeaker: false, isChannelCommander: false, isQuery: false,
         talkPower: 0, country: "DE", serverGroups: c.groups ?? [],
-        dbId: c.id + 100,
-        serverGroupIds: [...(c.groups ?? []).map((name) => SERVER_GROUPS.find((g) => g.name === name).id), 8],
+        dbId: c.dbId,
+        serverGroupIds: groupIds(c),
         channelGroup: c.channelGroup ?? 8,
         avatar: c.avatar ?? null, icon: 0, badges: c.badges ?? [], description: c.description ?? "",
         volume: volumes.get(c.id) ?? 1,
@@ -136,7 +141,7 @@ export function createMock() {
     stop();
     volumes = new Map();
     clients = [{ id: OWN, name: nickname, channel: 3, groups: ["Admin"], inputMuted: micMuted, outputMuted: soundMuted },
-      ...PEOPLE.map((p) => ({ ...p }))];
+      ...PEOPLE.map((p) => ({ ...p }))].map((c) => ({ ...c, dbId: c.id + 100 }));
     emit({ type: "status", state: "connecting", detail: null });
     later(650, () => {
       emit({ type: "status", state: "connected", detail: null });
@@ -177,9 +182,20 @@ export function createMock() {
     });
   };
 
+  const permRequest = createPermMock({
+    serverGroups: SERVER_GROUPS,
+    channelGroups: CHANNEL_GROUPS,
+    clients: () => clients,
+    groupIds,
+    ownDbId: () => OWN + 100,
+    emit,
+    refresh: () => emit(snapshot()),
+  });
+
   const commands = {
-    platform: () => ({ os: "browser", customFrame: true, version: "0.7.0", hookHotkeys: false, overlay: true, tray: true }),
+    platform: () => ({ os: "browser", customFrame: true, version: "0.8.0", hookHotkeys: false, overlay: true, tray: true }),
     set_loopback: () => {},
+    perm_request: (args) => permRequest(args),
     // Pictures take a moment, like a download would.
     asset: ({ kind, key }) => new Promise((resolve) => setTimeout(() => resolve(fakePicture(kind, key)), 300)),
     set_tray_status: () => {},
@@ -231,7 +247,7 @@ export function createMock() {
     update_status: () => ({ state: "idle" }),
     // Plays through a fake update so the update card can be worked on in the browser.
     check_update: () => {
-      const v = "0.7.0";
+      const v = "0.8.0";
       updateListener({ state: "checking" });
       later(700, () => updateListener({ state: "downloading", version: v, percent: 40 }));
       later(1400, () => updateListener({ state: "ready", version: v, notes: "- Avatare im Channel-Baum\n- Push-to-Talk mit Maustasten" }));

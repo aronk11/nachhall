@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 use nachhall_core::audio::capture::{Capture, CaptureMsg};
 use nachhall_core::audio::playback::Playback;
+use nachhall_core::perms;
 use nachhall_core::teamspeak;
 use nachhall_core::{
 	AssetKind, AudioSettings, ChatTarget, Command, ConnState, ConnectConfig, DeviceList, Session, TransmitMode,
@@ -301,6 +302,13 @@ fn poke(state: State<AppState>, client_id: u16, text: String) -> Result<(), Stri
 		return Err("Der Anstupser darf höchstens 100 Zeichen haben.".into());
 	}
 	state.send(Command::Poke { client_id, text })
+}
+
+/// Asks the server about permissions or changes them. The answer arrives as
+/// an event that carries the same `id`.
+#[tauri::command]
+fn perm_request(state: State<AppState>, id: u32, request: perms::Request) -> Result<(), String> {
+	state.send(Command::Perm { id, request })
 }
 
 /// Mute state is local first: it also applies while not connected.
@@ -705,6 +713,7 @@ fn main() {
 			join_channel,
 			send_message,
 			poke,
+			perm_request,
 			set_mic_muted,
 			set_sound_muted,
 			set_away,

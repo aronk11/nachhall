@@ -189,5 +189,8 @@ pub enum UiEvent {
 	Stats { ping_ms: f32, packet_loss: f32 },
 	/// An avatar or icon arrived and can be shown now.
 	Asset { kind: AssetKind, key: String },
+	/// The answer to the permission request with this `id`: what was asked
+	/// for, or why the server refused and the permission that was missing.
+	Perms { id: u32, error: Option<String>, missing: Option<u32>, answer: crate::perms::Answer },
 	Error { message: String },
 }

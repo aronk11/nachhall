@@ -1,5 +1,6 @@
 import { createMock } from "./mock.js";
 import { BADGES, badgeUrl } from "./badges.js";
+import { createPermEditor } from "./perms.js";
 import { configureSounds, play } from "./sounds.js";
 import { ACCENTS, DEFAULT_APPEARANCE, SCALES, accentOf, applyAppearance, applyCachedAppearance, customAccent, normalizeAppearance } from "./theme.js";
 import {
@@ -497,6 +498,7 @@ function onEngine({ session, event }) {
     case "activity": return onActivity(event);
     case "stats": return onStats(event);
     case "asset": return void loadPicture(event.kind, event.key);
+    case "perms": return permEditor.onReply(event);
     case "error": return joinRefused(event.message) ? undefined : toast(humanizeError(event.message).text, "error");
   }
 }
@@ -504,6 +506,8 @@ function onEngine({ session, event }) {
 function onStatus({ state: next, detail }) {
   const previous = state.status;
   state.status = next;
+  // What was asked about permissions over the old connection gets no answer.
+  if (next !== "connected") permEditor.reset();
   // The engine starts every connection without anyone's volume.
   if (next !== "connected" || previous !== "connected") state.volumesApplied.clear();
   const banner = $("banner");
@@ -564,6 +568,7 @@ function onSnapshot(snap) {
   renderSelf();
   renderChatTabs();
   pushOverlay();
+  permEditor.onSnapshot();
 }
 
 function onTalking({ clientId, talking }) {
@@ -1236,6 +1241,7 @@ function openClientMenu(clientId, anchor, at) {
     <div class="menu" role="menu" data-client-menu="${c.id}">
       <div class="menu-head">${avatarOf(c)}<div><b>${esc(c.name)}</b><span>${esc(own ? "Das bist du" : c.serverGroups.join(", ") || channelById(c.channel)?.name || "")}</span></div></div>
       <button class="menu-item" role="menuitem" data-action="menu-profile">${icon("user")} Profil ansehen</button>
+      ${c.dbId ? `<button class="menu-item" role="menuitem" data-action="menu-perms-client">${icon("shield")} Rechte und Ränge</button>` : ""}
       ${own ? `
         <button class="menu-item" role="menuitem" data-action="rename">${icon("enter")} Nickname ändern</button>
         <button class="menu-item" role="menuitem" data-action="toggle-away">${icon("moon")} ${c.away != null ? "Wieder da" : "Als abwesend markieren"}</button>` : `
@@ -1262,6 +1268,7 @@ function openChannelMenu(channelId, anchor, at) {
       <div class="menu-head">${icon(ch.hasPassword ? "lock" : "channel")}<div><b>${esc(ch.name)}</b><span>${esc(ch.topic ?? (current ? "Hier bist du" : ""))}</span></div></div>
       ${current ? "" : `<button class="menu-item" role="menuitem" data-action="channel" data-id="${ch.id}">${icon("enter")} Beitreten</button>`}
       <button class="menu-item" role="menuitem" data-action="menu-invite" data-id="${ch.id}">${icon("link")} Einladungslink kopieren</button>
+      <button class="menu-item" role="menuitem" data-action="menu-perms-channel" data-id="${ch.id}">${icon("shield")} Rechte des Channels</button>
       ${remembered ? `<button class="menu-item" role="menuitem" data-action="menu-forget-password" data-id="${ch.id}">${icon("lock")} Gespeichertes Passwort vergessen</button>` : ""}
     </div>`;
   placeMenu(anchor, at);
@@ -1292,6 +1299,7 @@ function openProfile(clientId) {
           ${c.description ? `<p class="profile-text">${esc(c.description)}</p>` : ""}
           <div class="section">Ränge</div>
           <div class="chips">${groups.map(chip).join("") || `<span class="none">Keine</span>`}</div>
+          ${c.dbId ? `<div class="row-end"><button class="btn small" data-action="profile-perms" data-id="${c.dbId}">${icon("shield")} Rechte und Ränge</button></div>` : ""}
           ${cg ? `<div class="section">In diesem Channel</div><div class="chips">${chip(cg)}</div>` : ""}
           ${badges.length ? `
           <div class="section">Abzeichen</div>
@@ -1319,6 +1327,13 @@ function closeModal() {
   modalCleanup = null;
   $("modal-root").innerHTML = "";
 }
+
+/** The permission editor lives in its own file; this is what it needs from here. */
+const permEditor = createPermEditor({
+  $, esc, icon, toast, state, backend, me, channelById, serverGroup, channelGroup, rankIcon,
+  closeMenu, closeModal, prompt, confirmDialog,
+  setModalCleanup: (cleanup) => { modalCleanup = cleanup; },
+});
 
 /**
  * Asks for one line of text. Resolves to the text, or `null` if cancelled.
@@ -2331,6 +2346,13 @@ const actions = {
     toast("Alles klar. Du findest das jederzeit unter Einstellungen → Identität.");
   },
   "menu-profile": () => openProfile(menuClient()),
+  perms: () => permEditor.open(),
+  "menu-perms-client": () => {
+    const c = clientById(menuClient());
+    if (c?.dbId) permEditor.open({ kind: "client", id: c.dbId }, "ranks");
+  },
+  "menu-perms-channel": (el) => permEditor.open({ kind: "channel", id: Number(el.dataset.id) }),
+  "profile-perms": (el) => permEditor.open({ kind: "client", id: Number(el.dataset.id) }, "ranks"),
   "menu-message": () => {
     const c = clientById(menuClient());
     closeMenu();

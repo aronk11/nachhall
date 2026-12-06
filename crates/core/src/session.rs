@@ -5,7 +5,7 @@
 //! thread with a single-threaded runtime; the outside talks to it through
 //! [`Command`]s and hears back through [`UiEvent`]s.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -22,7 +22,7 @@ use tsclientlib::events::{Event, PropertyId, PropertyValue};
 use tsclientlib::messages::c2s;
 use tsclientlib::prelude::*;
 use tsclientlib::{
-	data, AudioEvent, ChannelId, ClientId, ClientType, Connection, DisconnectOptions, FiletransferHandle,
+	data, AudioEvent, ChannelId, ClientId, ClientType, CommandError, Connection, DisconnectOptions, FiletransferHandle,
 	GroupNamingMode, GroupType, MaxClients, MessageTarget, StreamItem,
 };
 
@@ -31,7 +31,7 @@ use crate::audio::capture::{Capture, CaptureMsg};
 use crate::audio::playback::{Playback, PlaybackMsg, LOOPBACK};
 use crate::audio::AudioSettings;
 use crate::model::*;
-use crate::{identity, tree};
+use crate::{identity, perms, tree};
 
 /// How often queued UI updates (snapshot, mic level) are flushed.
 const TICK: Duration = Duration::from_millis(50);
@@ -39,6 +39,8 @@ const TICK: Duration = Duration::from_millis(50);
 const STATS_EVERY: u32 = 20;
 /// Delay before a failed audio device is opened again.
 const AUDIO_RETRY: Duration = Duration::from_secs(3);
+/// A permission request the server has not answered by then is given up.
+const PERM_TIMEOUT: Duration = Duration::from_secs(15);
 /// How long to wait for the server to acknowledge our disconnect.
 const DISCONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -82,6 +84,19 @@ pub enum Command {
 	SetClientVolume { client_id: u16, volume: f32 },
 	/// Switches audio devices; `None` selects the system default.
 	SetDevices { input: Option<String>, output: Option<String> },
+	/// Asks about permissions or changes them. The answer is a
+	/// [`UiEvent::Perms`] with the same `id`.
+	Perm { id: u32, request: perms::Request },
+}
+
+/// A permission request the server is working on.
+struct OpenPerm {
+	/// The number the server puts on the line that ends its answer.
+	handle: u16,
+	id: u32,
+	request: perms::Request,
+	answer: perms::Answer,
+	since: Instant,
 }
 
 type EventSink = Arc<dyn Fn(UiEvent) + Send + Sync>;
@@ -162,6 +177,10 @@ struct Runner {
 	/// of the command, and the transfer each one is for.
 	asset_requests: HashMap<u16, FiletransferHandle>,
 	next_transfer: u16,
+
+	/// Permission requests that wait their turn, and the one that is open.
+	perm_queue: VecDeque<(u32, perms::Request)>,
+	perm_open: Option<OpenPerm>,
 }
 
 async fn run(
@@ -215,6 +234,8 @@ async fn run(
 		assets_tx,
 		asset_requests: HashMap::new(),
 		next_transfer: 0,
+		perm_queue: VecDeque::new(),
+		perm_open: None,
 	};
 	runner.open_playback();
 	runner.open_capture();
@@ -332,6 +353,7 @@ impl Runner {
 				self.announce = false;
 				self.assets.reset();
 				self.asset_requests.clear();
+				self.drop_perms();
 				self.set_transmitting(false);
 				self.playback.reset();
 				self.emit(UiEvent::Status {
@@ -339,8 +361,15 @@ impl Runner {
 					detail: Some(format!("{reason:?}")),
 				});
 			}
+			StreamItem::MessageEvent(msg) => {
+				if let Some(open) = &mut self.perm_open {
+					open.answer.take(&open.request, &msg);
+				}
+			}
 			StreamItem::MessageResult(handle, result) => {
-				if let Some(transfer) = self.asset_requests.remove(&handle.0) {
+				if self.perm_open.as_ref().is_some_and(|open| open.handle == handle.0) {
+					self.perm_done(result);
+				} else if let Some(transfer) = self.asset_requests.remove(&handle.0) {
 					// A picture the server does not hand out is not worth a message.
 					if let (Err(error), Some(wanted)) = (&result, self.assets.answered(transfer, false)) {
 						debug!(%error, file = %wanted.remote, "The server refused a picture");
@@ -465,6 +494,11 @@ impl Runner {
 				self.dirty = true;
 				return;
 			}
+			Command::Perm { id, request } => {
+				self.perm_queue.push_back((*id, request.clone()));
+				self.next_perm();
+				return;
+			}
 			Command::SetDevices { input, output } => {
 				if self.config.input_device != *input || self.capture.is_none() {
 					self.config.input_device = input.clone();
@@ -523,10 +557,64 @@ impl Runner {
 			Command::SetNickname(name) => {
 				state.client_update().set_name(&name).send_with_result(&mut self.con)
 			}
-			Command::Disconnect | Command::SetClientVolume { .. } | Command::SetDevices { .. } => return,
+			Command::Disconnect
+			| Command::SetClientVolume { .. }
+			| Command::SetDevices { .. }
+			| Command::Perm { .. } => return,
 		};
 		if let Err(e) = result {
 			self.error(e.to_string());
+		}
+	}
+
+	/// Sends the next permission request that waits, once the server is
+	/// through with the one before.
+	fn next_perm(&mut self) {
+		while self.perm_open.is_none() {
+			let Some((id, request)) = self.perm_queue.pop_front() else { return };
+			if let Some(reason) = request.refuse() {
+				self.perm_failed(id, reason.into(), None);
+			} else if !self.connected {
+				self.perm_failed(id, "Nicht verbunden.".into(), None);
+			} else {
+				match request.command().send_with_result(&mut self.con) {
+					Ok(handle) => {
+						self.perm_open = Some(OpenPerm {
+							handle: handle.0,
+							id,
+							request,
+							answer: perms::Answer::default(),
+							since: Instant::now(),
+						});
+					}
+					Err(e) => self.perm_failed(id, e.to_string(), None),
+				}
+			}
+		}
+	}
+
+	fn perm_failed(&self, id: u32, error: String, missing: Option<u32>) {
+		self.emit(UiEvent::Perms { id, error: Some(error), missing, answer: perms::Answer::default() });
+	}
+
+	/// The server reached the end of its answer to the open request.
+	fn perm_done(&mut self, result: Result<(), CommandError>) {
+		let Some(open) = self.perm_open.take() else { return };
+		match result {
+			Err(e) if !(open.request.may_be_empty() && perms::is_empty_result(&e.error)) => {
+				self.perm_failed(open.id, perms::explain(&e.error), e.missing_permission.map(|p| p.0));
+			}
+			_ => self.emit(UiEvent::Perms { id: open.id, error: None, missing: None, answer: open.answer }),
+		}
+		self.next_perm();
+	}
+
+	/// Nothing that was asked over the old connection will be answered.
+	fn drop_perms(&mut self) {
+		let open = self.perm_open.take().map(|open| open.id);
+		let ids: Vec<u32> = open.into_iter().chain(self.perm_queue.drain(..).map(|(id, _)| id)).collect();
+		for id in ids {
+			self.perm_failed(id, "Die Verbindung ist unterbrochen.".into(), None);
 		}
 	}
 
@@ -635,6 +723,12 @@ impl Runner {
 		}
 		if self.playback_retry.is_some_and(|t| t <= now) {
 			self.open_playback();
+		}
+		if self.perm_open.as_ref().is_some_and(|open| open.since + PERM_TIMEOUT <= now) {
+			if let Some(open) = self.perm_open.take() {
+				self.perm_failed(open.id, "Der Server antwortet nicht.".into(), None);
+			}
+			self.next_perm();
 		}
 
 		self.emit(UiEvent::Mic { level: self.mic_level, transmitting: self.transmitting });

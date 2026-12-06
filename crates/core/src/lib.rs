@@ -8,6 +8,7 @@ pub mod assets;
 pub mod audio;
 pub mod identity;
 pub mod model;
+pub mod perms;
 pub mod session;
 pub mod teamspeak;
 
