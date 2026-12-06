@@ -56,6 +56,11 @@ pub struct UiConfig {
 	/// Which channels have a password in the system's credential store, as
 	/// `address|channel path`. Only the names live here, never the passwords.
 	pub channel_passwords: Vec<String>,
+	/// How loud single people are played for us, by the unique id of their
+	/// identity. 1.0 is unchanged and not stored, 0.0 is muted for us.
+	pub volumes: std::collections::BTreeMap<String, f32>,
+	/// Closing the window while connected keeps Nachhall running next to the clock.
+	pub close_to_tray: bool,
 	/// Colour scheme, accent, type, size and so on. The interface owns the shape
 	/// and fills in whatever is missing, so this is stored as it comes.
 	pub appearance: serde_json::Value,
@@ -73,6 +78,8 @@ impl Default for UiConfig {
 			identity_hint_dismissed: false,
 			last_server: None,
 			channel_passwords: Vec::new(),
+			volumes: Default::default(),
+			close_to_tray: true,
 			appearance: serde_json::Value::Null,
 			overlay: serde_json::Value::Null,
 		}

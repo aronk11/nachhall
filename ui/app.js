@@ -44,7 +44,7 @@ async function call(name, args) {
 // ── State ──────────────────────────────────────────────────
 
 const state = {
-  platform: { os: "browser", customFrame: true, version: "", hookHotkeys: false, overlay: false },
+  platform: { os: "browser", customFrame: true, version: "", hookHotkeys: false, overlay: false, tray: false },
   config: null,
   session: 0,
   status: "disconnected",
@@ -61,6 +61,8 @@ const state = {
   form: { address: "", nickname: "", password: "", save: false },
   snap: null,
   talking: new Set(),
+  /** The people whose remembered volume the engine has been told, as `client id:uid`. */
+  volumesApplied: new Set(),
   micMuted: false,
   soundMuted: false,
   filter: "",
@@ -106,6 +108,21 @@ function updateTitle() {
   for (const conv of state.convs.values()) unread += conv.unread;
   const base = state.snap ? `${state.snap.server.name} – Nachhall` : "Nachhall";
   document.title = unread ? `(${unread}) ${base}` : base;
+  updateTray();
+}
+
+let trayText = "";
+
+/** The icon next to the clock says where you are when the pointer rests on it. */
+function updateTray() {
+  if (!state.platform.tray) return;
+  const channel = state.snap && channelById(state.snap.ownChannelId);
+  const text = (state.status === "connected" && state.snap
+    ? `Nachhall – ${state.snap.server.name}${channel ? ` · ${channel.name}` : ""}`
+    : "Nachhall – nicht verbunden").slice(0, 120);
+  if (text === trayText) return;
+  trayText = text;
+  backend.invoke("set_tray_status", { text }).catch(() => {});
 }
 
 /** The global binding for an action, if there is one. */
@@ -394,6 +411,8 @@ function onEngine({ session, event }) {
 function onStatus({ state: next, detail }) {
   const previous = state.status;
   state.status = next;
+  // The engine starts every connection without anyone's volume.
+  if (next !== "connected" || previous !== "connected") state.volumesApplied.clear();
   const banner = $("banner");
 
   if (next === "connected") {
@@ -426,11 +445,13 @@ function onStatus({ state: next, detail }) {
     renderConnect();
   }
   syncOverlay();
+  updateTray();
 }
 
 function onSnapshot(snap) {
   state.snap = snap;
   joinSucceeded(snap);
+  applyVolumes(snap);
   const own = me();
   if (own) {
     state.micMuted = own.inputMuted;
@@ -1051,6 +1072,42 @@ async function openLink(url) {
   });
 }
 
+// ── Volume per person ──────────────────────────────────────
+//
+// How loud someone is for you is kept by the unique id of their identity, so
+// it holds on every server and after a restart. The engine only knows the
+// people of the running connection; it is told the remembered value the first
+// time someone is seen.
+
+function applyVolumes(snap) {
+  const stored = state.config.ui.volumes ?? {};
+  const seen = new Set();
+  for (const c of snap.clients) {
+    if (!c.uid || c.id === snap.ownClientId) continue;
+    const key = `${c.id}:${c.uid}`;
+    seen.add(key);
+    if (state.volumesApplied.has(key)) continue;
+    state.volumesApplied.add(key);
+    const volume = stored[c.uid];
+    if (volume === undefined || volume === c.volume) continue;
+    c.volume = volume;
+    backend.invoke("set_client_volume", { clientId: c.id, volume }).catch(() => {});
+  }
+  // Client ids are handed out again; whoever left is forgotten here, too.
+  for (const key of state.volumesApplied) if (!seen.has(key)) state.volumesApplied.delete(key);
+}
+
+/** Keeps the volume chosen for a person, or forgets it once it is back at 100 %. */
+function rememberVolume(uid, volume) {
+  if (!uid || (state.config.ui.volumes?.[uid] ?? 1) === volume) return;
+  updateConfig((config) => {
+    const volumes = { ...(config.ui.volumes ?? {}) };
+    if (volume === 1) delete volumes[uid];
+    else volumes[uid] = volume;
+    config.ui.volumes = volumes;
+  });
+}
+
 // ── Context menu ───────────────────────────────────────────
 
 function closeMenu() { $("menu-root").innerHTML = ""; }
@@ -1447,6 +1504,13 @@ async function openSettings(page = "audio") {
   // meter and the voice-activation threshold can be set up beforehand.
   const micTest = state.status !== "connected";
   if (micTest) backend.invoke("start_mic_test").catch(() => {});
+  /** "Hear yourself" is running. */
+  let loopback = false;
+  const setLoopback = (on) => {
+    if (loopback === on) return;
+    loopback = on;
+    backend.invoke("set_loopback", { on }).catch(() => {});
+  };
 
   const deviceOptions = (list, selected) => {
     const known = list.some((d) => d.id === selected);
@@ -1494,6 +1558,10 @@ async function openSettings(page = "audio") {
         <div class="meter big"><i></i></div>
       </div>`}
     ${a.mode === "pushToTalk" ? keyRow(HOTKEYS[0]) : ""}
+    <div class="row" style="margin-top:12px">
+      <div><b>Hör dich selbst</b><small>Spielt dein Mikrofon so ab, wie die anderen dich hören: mit Verstärkung, Rauschunterdrückung und ${a.mode === "pushToTalk" ? "nur, solange du die Taste hältst" : a.mode === "voiceActivity" ? "Sendeschwelle" : "ohne Pause"}. Am besten mit Kopfhörern, sonst pfeift es.${loopback && state.micMuted ? " <b>Dein Mikrofon ist gerade stumm.</b>" : loopback && !micTest ? " Die anderen im Channel hören dich dabei wie gewohnt." : ""}</small></div>
+      <button class="switch" role="switch" aria-checked="${loopback}" data-action="toggle-loopback" aria-label="Hör dich selbst"></button>
+    </div>
 
     <div class="section">Klang</div>
     <div class="row">
@@ -1532,6 +1600,11 @@ async function openSettings(page = "audio") {
       <div><b>Automatisch verbinden</b><small>${last ? `Beim Start direkt zu ${esc(last.address)}${last.channel ? ` (${esc(last.channel)})` : ""}.` : "Beim Start direkt zum zuletzt genutzten Server."}</small></div>
       <button class="switch" role="switch" aria-checked="${draft.ui.autoConnect}" data-action="toggle-autoconnect" aria-label="Automatisch verbinden"></button>
     </div>
+    ${state.platform.tray ? `
+    <div class="row">
+      <div><b>Im Hintergrund weiterlaufen</b><small>Schließt du das Fenster, während du verbunden bist, bleibt Nachhall als Symbol neben der Uhr. Ein Klick darauf holt das Fenster zurück, ein Rechtsklick bietet „Beenden“.</small></div>
+      <button class="switch" role="switch" aria-checked="${draft.ui.closeToTray !== false}" data-action="toggle-tray" aria-label="Im Hintergrund weiterlaufen"></button>
+    </div>` : ""}
     <div class="section">Töne</div>
     <div class="row">
       <div><b>Hinweistöne</b><small>Wenn jemand kommt oder geht, dich anstupst oder anschreibt, und beim Stummschalten.</small></div>
@@ -1753,6 +1826,7 @@ async function openSettings(page = "audio") {
   let shownPage = null;
   const render = () => {
     // The overlay shows itself for as long as its settings are open.
+    if (page !== "audio") setLoopback(false);
     const preview = page === "overlay";
     if (state.overlayPreview !== preview) {
       state.overlayPreview = preview;
@@ -1798,6 +1872,7 @@ async function openSettings(page = "audio") {
       config.ui.sounds = snapshot.ui.sounds;
       config.ui.soundVolume = snapshot.ui.soundVolume;
       config.ui.autoConnect = snapshot.ui.autoConnect;
+      config.ui.closeToTray = snapshot.ui.closeToTray;
       config.ui.appearance = snapshot.ui.appearance;
       config.ui.overlay = snapshot.ui.overlay;
     });
@@ -1928,6 +2003,13 @@ async function openSettings(page = "audio") {
       draft.ui.sounds = !draft.ui.sounds;
       render();
       commit();
+    } else if (action === "toggle-loopback") {
+      setLoopback(!loopback);
+      render();
+    } else if (action === "toggle-tray") {
+      draft.ui.closeToTray = draft.ui.closeToTray === false;
+      render();
+      commit();
     } else if (action === "toggle-autoconnect") {
       draft.ui.autoConnect = !draft.ui.autoConnect;
       render();
@@ -2002,6 +2084,7 @@ async function openSettings(page = "audio") {
       state.overlayPreview = false;
       syncOverlay();
     }
+    setLoopback(false);
     if (micTest) backend.invoke("stop_mic_test").catch(() => {});
     // Drop any slider preview that was never committed.
     backend.invoke("preview_audio", { audio: state.config.audio }).catch(() => {});
@@ -2128,7 +2211,9 @@ const actions = {
   "menu-mute": async () => {
     const c = clientById(menuClient());
     closeMenu();
-    if (c) await call("set_client_volume", { clientId: c.id, volume: c.volume === 0 ? 1 : 0 });
+    if (!c) return;
+    const volume = c.volume === 0 ? 1 : 0;
+    if ((await call("set_client_volume", { clientId: c.id, volume })) !== undefined) rememberVolume(c.uid, volume);
   },
 };
 
@@ -2185,6 +2270,13 @@ document.addEventListener("input", (e) => {
       backend.invoke("set_client_volume", { clientId: c.id, volume: c.volume }).catch(() => {});
     }
   }
+});
+
+document.addEventListener("change", (e) => {
+  // The slider was let go: this is the volume to keep for that person.
+  if (e.target.dataset?.input !== "client-volume") return;
+  const c = clientById(menuClient());
+  if (c) rememberVolume(c.uid, Number(e.target.value) / 100);
 });
 
 const isTyping = (target) => target instanceof HTMLElement && target.matches("input, textarea, select, [contenteditable]");

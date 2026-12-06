@@ -48,7 +48,7 @@ const DEFAULT_CONFIG = {
     denoise: true, inputDevice: null, outputDevice: null, pttKey: "F13",
   },
   hotkeys: { toggleMic: "Mouse4", toggleSound: "Ctrl+Shift+KeyH", toggleAway: null, toggleOverlay: null },
-  ui: { sounds: true, soundVolume: 0.5, autoConnect: false, lastServer: null, channelPasswords: [] },
+  ui: { sounds: true, soundVolume: 0.5, autoConnect: false, lastServer: null, channelPasswords: [], volumes: {}, closeToTray: true },
 };
 
 export function createMock() {
@@ -85,7 +85,7 @@ export function createMock() {
         maxClients: c.maxClients ?? null, neededTalkPower: 0, subscribed: true,
       })),
       clients: clients.map((c) => ({
-        id: c.id, channel: c.channel, name: c.name,
+        id: c.id, uid: `mock${String(c.id).padStart(4, "0")}AAAAAAAAAAAAAAAAAAA=`, channel: c.channel, name: c.name,
         inputMuted: !!c.inputMuted, outputMuted: !!c.outputMuted,
         inputHardware: true, outputHardware: true,
         away: c.away ?? null, isRecording: !!c.isRecording,
@@ -142,7 +142,9 @@ export function createMock() {
   };
 
   const commands = {
-    platform: () => ({ os: "browser", customFrame: true, version: "0.5.1", hookHotkeys: false, overlay: true }),
+    platform: () => ({ os: "browser", customFrame: true, version: "0.6.0", hookHotkeys: false, overlay: true, tray: true }),
+    set_loopback: () => {},
+    set_tray_status: () => {},
     // There is no second window in a browser; `overlay.html` has its own demo.
     sync_overlay: () => {},
     load_config: () => structuredClone(config),
@@ -191,7 +193,7 @@ export function createMock() {
     update_status: () => ({ state: "idle" }),
     // Plays through a fake update so the update card can be worked on in the browser.
     check_update: () => {
-      const v = "0.5.1";
+      const v = "0.6.0";
       updateListener({ state: "checking" });
       later(700, () => updateListener({ state: "downloading", version: v, percent: 40 }));
       later(1400, () => updateListener({ state: "ready", version: v, notes: "- Avatare im Channel-Baum\n- Push-to-Talk mit Maustasten" }));

@@ -10,6 +10,8 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use base64::engine::general_purpose::STANDARD as BASE64;
+use base64::Engine as _;
 use futures::StreamExt;
 use serde::Deserialize;
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
@@ -23,7 +25,7 @@ use tsclientlib::{
 };
 
 use crate::audio::capture::{Capture, CaptureMsg};
-use crate::audio::playback::{Playback, PlaybackMsg};
+use crate::audio::playback::{Playback, PlaybackMsg, LOOPBACK};
 use crate::audio::AudioSettings;
 use crate::model::*;
 use crate::{identity, tree};
@@ -143,6 +145,8 @@ struct Runner {
 	mic_level: f32,
 	transmitting: bool,
 	ticks: u32,
+	/// Counts the packets played back to ourselves while testing the microphone.
+	loopback_packets: u16,
 }
 
 async fn run(
@@ -189,6 +193,7 @@ async fn run(
 		mic_level: 0.0,
 		transmitting: false,
 		ticks: 0,
+		loopback_packets: 0,
 	};
 	runner.open_playback();
 	runner.open_capture();
@@ -484,6 +489,10 @@ impl Runner {
 				// The server drops audio while we are muted, away or lack talk
 				// power, so do not claim to be talking then.
 				let can_send = self.connected && self.con.can_send_audio();
+				if let Some(packet) = packet.as_ref().filter(|_| self.settings.loopback()) {
+					self.playback.play_loopback(packet, self.loopback_packets);
+					self.loopback_packets = self.loopback_packets.wrapping_add(1);
+				}
 				if let Some(packet) = packet {
 					if can_send {
 						if let Err(e) = self.con.send_audio(packet) {
@@ -499,6 +508,8 @@ impl Runner {
 
 	fn on_playback(&mut self, msg: PlaybackMsg) {
 		match msg {
+			// Our own voice from the microphone test is nobody on the server.
+			PlaybackMsg::Stopped(LOOPBACK) => {}
 			PlaybackMsg::Stopped(id) => self.emit(UiEvent::Talking { client_id: id.0, talking: false }),
 			PlaybackMsg::Failed(e) => self.playback_lost(e),
 		}
@@ -588,6 +599,7 @@ fn snapshot(state: &data::Connection, playback: &Playback) -> Snapshot {
 			groups.sort_by_key(|g| (g.sort_id, g.id.0));
 			ClientInfo {
 				id: c.id.0,
+				uid: c.uid.as_ref().map(|u| BASE64.encode(&u.0)).unwrap_or_default(),
 				channel: c.channel.0,
 				name: c.name.clone(),
 				input_muted: c.input_muted,

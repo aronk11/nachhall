@@ -60,6 +60,7 @@ pub struct AudioSettings {
 	mic_muted: AtomicBool,
 	sound_muted: AtomicBool,
 	denoise: AtomicBool,
+	loopback: AtomicBool,
 	vad_threshold: AtomicU32,
 	input_gain: AtomicU32,
 	master_volume: AtomicU32,
@@ -73,6 +74,7 @@ impl Default for AudioSettings {
 			mic_muted: AtomicBool::new(false),
 			sound_muted: AtomicBool::new(false),
 			denoise: AtomicBool::new(true),
+			loopback: AtomicBool::new(false),
 			vad_threshold: AtomicU32::new(0.04_f32.to_bits()),
 			input_gain: AtomicU32::new(1.0_f32.to_bits()),
 			master_volume: AtomicU32::new(1.0_f32.to_bits()),
@@ -108,6 +110,10 @@ impl AudioSettings {
 
 	pub fn denoise(&self) -> bool { self.denoise.load(Ordering::Relaxed) }
 	pub fn set_denoise(&self, on: bool) { self.denoise.store(on, Ordering::Relaxed); }
+
+	/// "Hear yourself": what the microphone sends is also played back locally.
+	pub fn loopback(&self) -> bool { self.loopback.load(Ordering::Relaxed) }
+	pub fn set_loopback(&self, on: bool) { self.loopback.store(on, Ordering::Relaxed); }
 
 	/// Peak level (0..1) above which voice activation opens the microphone.
 	pub fn vad_threshold(&self) -> f32 { load_f32(&self.vad_threshold) }

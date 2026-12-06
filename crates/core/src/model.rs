@@ -54,6 +54,8 @@ pub struct ChannelInfo {
 #[serde(rename_all = "camelCase")]
 pub struct ClientInfo {
 	pub id: u16,
+	/// The unique id of the identity, the same on every server. Empty if unknown.
+	pub uid: String,
 	pub channel: u64,
 	pub name: String,
 	pub input_muted: bool,

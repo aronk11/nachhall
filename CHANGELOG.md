@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.0
+
+- Die Lautstärke, die du für jemanden einstellst, bleibt: Nachhall merkt sie sich je Person, auch nach
+  einem Neustart und auf jedem Server. Das gilt genauso für „Für mich stummschalten“
+- Neu: „Hör dich selbst“ in den Audio-Einstellungen. Du hörst dein Mikrofon so, wie es bei den anderen
+  ankommt, mit Verstärkung, Rauschunterdrückung und Sendeschwelle
+- Neu: Symbol neben der Uhr. Schließt du das Fenster, während du verbunden bist, läuft Nachhall dort
+  weiter. Ein Klick holt das Fenster zurück, per Rechtsklick schaltest du stumm oder beendest. Ein roter
+  Punkt zeigt, dass Mikrofon oder Ton aus sind. Abschaltbar unter Einstellungen → Allgemein
+
 ## 0.5.1
 
 - Channel-Passwörter lassen sich merken: Beim Beitreten gibt es das Häkchen „Passwort merken“,

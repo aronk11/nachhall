@@ -36,7 +36,9 @@ bekommt das Update beim Schließen installiert. Von Hand: „Nach Updates suchen
 - Overlay im Spiel (Windows): wer im Channel ist und wer spricht, in einer Bildschirmecke über dem Spiel,
   mit Hinweisen auf Kommen, Gehen, Anstupser und Nachrichten. Ein eigenes Fenster, das nie den Fokus
   nimmt und Klicks durchlässt; ins Spiel wird nichts eingeschleust
-- Lautstärke pro Person, für sich stummschalten
+- Lautstärke pro Person, für sich stummschalten; Nachhall merkt sich das je Person, auf jedem Server
+- „Hör dich selbst“: das eigene Mikrofon so abhören, wie es bei den anderen ankommt
+- Symbol neben der Uhr: Fenster schließen und verbunden bleiben, stummschalten und beenden per Rechtsklick
 - Chat: Channel, Server, privat, Anstupsen; klickbare Links, ts3server://-Links verbinden direkt
 - „Einladen“ kopiert einen ts3server://-Link in deinen Channel
 - Hinweistöne (Kommen, Gehen, Anstupser, Nachricht, Stummschalten), Taskleiste blinkt bei Anstupsern
@@ -114,9 +116,9 @@ Das TeamSpeak-Protokoll selbst kommt von [tsclientlib](https://github.com/ReSpea
 
 ## Was geprüft ist
 
-- 33 automatische Tests: Channel-Reihenfolge, Spacer, Resampler, Sprach-Gate, Tastenkürzel,
+- 35 automatische Tests: Channel-Reihenfolge, Spacer, Resampler, Sprach-Gate, Tastenkürzel,
   Opus hin und zurück durch den Mixer, Lautstärken, Identität, TeamSpeak-Identitäten lesen, Einstellungen,
-  Position des Overlays und Vollbild-Erkennung
+  Position des Overlays und Vollbild-Erkennung, Mikrofon-Abhören, Tray-Symbol
 - Der Fehlerpfad „Server nicht erreichbar“ und „kein Audiogerät“ lief real durch
 - Die Oberfläche wurde mit dem Schein-Server im Browser durchgeklickt
 
@@ -125,6 +127,8 @@ Das TeamSpeak-Protokoll selbst kommt von [tsclientlib](https://github.com/ReSpea
 **Noch nicht geprüft:** eine Verbindung zu einem echten TeamSpeak-Server und echte Audiogeräte.
 Der erste Start gegen deinen Server ist also der eigentliche Test. macOS ist ungetestet.
 Das Overlay (seit 0.5.0) ist im Browser mit Beispieldaten geprüft, aber noch nicht über einem echten Spiel.
+Das Symbol neben der Uhr und „Hör dich selbst“ (seit 0.6.0) sind gebaut und getestet, aber noch nicht
+in der laufenden App ausprobiert.
 
 ## Bekannte Lücken
 

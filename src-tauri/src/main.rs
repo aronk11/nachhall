@@ -5,14 +5,16 @@ mod config;
 mod hotkeys;
 mod overlay;
 mod secrets;
+mod tray;
 mod updater;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use nachhall_core::audio::capture::{Capture, CaptureMsg};
+use nachhall_core::audio::playback::Playback;
 use nachhall_core::teamspeak;
 use nachhall_core::{
 	AudioSettings, ChatTarget, Command, ConnState, ConnectConfig, DeviceList, Session, TransmitMode,
@@ -36,6 +38,8 @@ struct AppState {
 	hotkeys: Hotkeys,
 	/// Set while the settings show a live microphone level without a connection.
 	mic_test: Mutex<Option<Arc<AtomicBool>>>,
+	/// The icon next to the clock, where the system offers one.
+	tray: Option<tray::Tray>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> { m.lock().unwrap_or_else(|e| e.into_inner()) }
@@ -53,11 +57,19 @@ impl AppState {
 	fn set_mic_muted(&self, muted: bool) {
 		self.settings.set_mic_muted(muted);
 		let _ = self.send(Command::SetMicMuted(muted));
+		self.show_mutes();
 	}
 
 	fn set_sound_muted(&self, muted: bool) {
 		self.settings.set_sound_muted(muted);
 		let _ = self.send(Command::SetSoundMuted(muted));
+		self.show_mutes();
+	}
+
+	fn show_mutes(&self) {
+		if let Some(tray) = &self.tray {
+			tray.set_muted(self.settings.mic_muted(), self.settings.sound_muted());
+		}
 	}
 }
 
@@ -111,6 +123,17 @@ fn sync_hotkeys(app: &AppHandle) -> Option<String> {
 	(!warnings.is_empty()).then(|| warnings.join(" "))
 }
 
+/// A click on the icon next to the clock or in its menu.
+fn on_tray_wish(app: &AppHandle, wish: tray::Wish) {
+	match wish {
+		tray::Wish::Open => tray::show_main(app),
+		// The same path as the hotkeys, so the interface hears about it, too.
+		tray::Wish::ToggleMic => on_hotkey(app, Action::ToggleMic, true),
+		tray::Wish::ToggleSound => on_hotkey(app, Action::ToggleSound, true),
+		tray::Wish::Quit => app.exit(0),
+	}
+}
+
 fn on_hotkey(app: &AppHandle, action: Action, pressed: bool) {
 	let state = app.state::<AppState>();
 	let changed = match action {
@@ -150,6 +173,8 @@ struct Platform {
 	hook_hotkeys: bool,
 	/// The in-game overlay is available.
 	overlay: bool,
+	/// There is an icon next to the clock to keep running behind.
+	tray: bool,
 }
 
 #[tauri::command]
@@ -160,6 +185,7 @@ fn platform(state: State<AppState>) -> Platform {
 		version: env!("CARGO_PKG_VERSION"),
 		hook_hotkeys: state.hotkeys.supports_capture(),
 		overlay: overlay::SUPPORTED,
+		tray: state.tray.is_some(),
 	}
 }
 
@@ -215,6 +241,7 @@ fn connect(app: AppHandle, state: State<AppState>, mut config: ConnectConfig) ->
 	}
 	// The session opens the microphone itself.
 	stop_mic_test(state.clone());
+	state.settings.set_loopback(false);
 
 	let generation = state.generation.fetch_add(1, Ordering::SeqCst) + 1;
 	let handle = app.clone();
@@ -344,7 +371,10 @@ fn start_mic_test(app: AppHandle, state: State<AppState>) {
 	let stop = Arc::new(AtomicBool::new(false));
 	*slot = Some(stop.clone());
 	let settings = state.settings.clone();
-	let device = lock(&state.config).audio.input_device.clone();
+	let (device, output) = {
+		let config = lock(&state.config);
+		(config.audio.input_device.clone(), config.audio.output_device.clone())
+	};
 	let handle = app.clone();
 	let _ = std::thread::Builder::new().name("mic-test".into()).spawn(move || {
 		let state = handle.state::<AppState>();
@@ -353,21 +383,43 @@ fn start_mic_test(app: AppHandle, state: State<AppState>) {
 			let _ = handle.emit("engine", Envelope { session, event });
 		};
 		let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-		let _capture = match Capture::start(device.as_deref(), settings, tx) {
+		let _capture = match Capture::start(device.as_deref(), settings.clone(), tx) {
 			Ok(c) => c,
 			Err(e) => {
 				emit(UiEvent::Error { message: format!("Microphone: {e}") });
 				return;
 			}
 		};
+		// "Hear yourself": what would be sent goes to the speakers instead.
+		let (playback_tx, mut playback_rx) = tokio::sync::mpsc::unbounded_channel();
+		let mut playback: Option<Playback> = None;
+		let mut packets = 0u16;
+		let (mut level, mut transmitting) = (0.0f32, false);
+		let mut reported = Instant::now();
 		while !stop.load(Ordering::SeqCst) {
-			std::thread::sleep(Duration::from_millis(50));
-			let (mut level, mut transmitting) = (0.0f32, false);
+			// Short steps, so the playback gets its packets evenly.
+			std::thread::sleep(Duration::from_millis(10));
+			if !settings.loopback() {
+				playback = None;
+			} else if playback.is_none() {
+				match Playback::start(output.as_deref(), settings.clone(), playback_tx.clone()) {
+					Ok(p) => playback = Some(p),
+					Err(e) => {
+						settings.set_loopback(false);
+						emit(UiEvent::Error { message: format!("Audioausgabe: {e}") });
+					}
+				}
+			}
+			while playback_rx.try_recv().is_ok() {}
 			while let Ok(msg) = rx.try_recv() {
 				match msg {
-					CaptureMsg::Frame { level: l, transmitting: t, .. } => {
+					CaptureMsg::Frame { level: l, transmitting: t, packet } => {
 						level = level.max(l);
 						transmitting = t;
+						if let (Some(playback), Some(packet)) = (&playback, &packet) {
+							playback.play_loopback(packet, packets);
+							packets = packets.wrapping_add(1);
+						}
 					}
 					CaptureMsg::Failed(e) => {
 						emit(UiEvent::Error { message: format!("Microphone: {e}") });
@@ -375,7 +427,11 @@ fn start_mic_test(app: AppHandle, state: State<AppState>) {
 					}
 				}
 			}
-			emit(UiEvent::Mic { level, transmitting });
+			if reported.elapsed() >= Duration::from_millis(50) {
+				emit(UiEvent::Mic { level, transmitting });
+				level = 0.0;
+				reported = Instant::now();
+			}
 		}
 	});
 }
@@ -384,6 +440,19 @@ fn start_mic_test(app: AppHandle, state: State<AppState>) {
 fn stop_mic_test(state: State<AppState>) {
 	if let Some(stop) = lock(&state.mic_test).take() {
 		stop.store(true, Ordering::SeqCst);
+	}
+}
+
+/// "Hear yourself" in the settings: plays the microphone back the way others
+/// hear it. Works with and without a connection.
+#[tauri::command]
+fn set_loopback(state: State<AppState>, on: bool) { state.settings.set_loopback(on); }
+
+/// The text on the icon next to the clock: where we are connected to.
+#[tauri::command]
+fn set_tray_status(state: State<AppState>, text: String) {
+	if let Some(tray) = &state.tray {
+		tray.set_status(&text);
 	}
 }
 
@@ -512,11 +581,7 @@ fn main() {
 		// Starting Nachhall again brings the open window forward. Two copies would
 		// connect with the same identity, and servers refuse that as a clone.
 		.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-			if let Some(window) = app.get_webview_window("main") {
-				let _ = window.unminimize();
-				let _ = window.show();
-				let _ = window.set_focus();
-			}
+			tray::show_main(app);
 		}))
 		.plugin(tauri_plugin_updater::Builder::new().build())
 		.manage(updater::UpdateState::default())
@@ -554,6 +619,11 @@ fn main() {
 			let handle = app.handle().clone();
 			let hotkeys = Hotkeys::start(app.handle(), move |action, pressed| on_hotkey(&handle, action, pressed));
 
+			// No icon next to the clock is no reason not to start.
+			let tray = tray::Tray::create(app.handle(), on_tray_wish)
+				.map_err(|e| tracing::warn!("no tray icon: {e}"))
+				.ok();
+
 			app.manage(AppState {
 				settings,
 				session: Mutex::new(None),
@@ -563,6 +633,7 @@ fn main() {
 				custom_frame,
 				hotkeys,
 				mic_test: Mutex::new(None),
+				tray,
 			});
 			let _ = sync_hotkeys(app.handle());
 
@@ -588,8 +659,21 @@ fn main() {
 		})
 		// The overlay must not keep the app alive once its real window is gone.
 		.on_window_event(|window, event| {
-			if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
-				window.app_handle().exit(0);
+			if window.label() != "main" {
+				return;
+			}
+			match event {
+				// Closing the window in the middle of a conversation only puts it
+				// away; the icon next to the clock brings it back or quits.
+				tauri::WindowEvent::CloseRequested { api, .. } => {
+					let state = window.state::<AppState>();
+					if state.tray.is_some() && state.connected() && lock(&state.config).ui.close_to_tray {
+						api.prevent_close();
+						let _ = window.hide();
+					}
+				}
+				tauri::WindowEvent::Destroyed => window.app_handle().exit(0),
+				_ => {}
 			}
 		})
 		.invoke_handler(tauri::generate_handler![
@@ -614,6 +698,8 @@ fn main() {
 			sync_overlay,
 			start_mic_test,
 			stop_mic_test,
+			set_loopback,
+			set_tray_status,
 			open_link,
 			bookmark_password,
 			set_bookmark_password,

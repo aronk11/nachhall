@@ -8,7 +8,7 @@ use cpal::{FromSample, Sample, SampleFormat, SizedSample};
 use tokio::sync::mpsc::UnboundedSender;
 use tsclientlib::audio::AudioHandler;
 use tsclientlib::ClientId;
-use tsproto_packets::packets::{AudioData, InAudioBuf};
+use tsproto_packets::packets::{AudioData, CodecType, Direction, InAudioBuf, OutAudio, OutPacket};
 
 use super::resample::Resampler;
 use super::{find_device, AudioError, AudioSettings, SAMPLE_RATE};
@@ -17,6 +17,19 @@ use super::{find_device, AudioError, AudioSettings, SAMPLE_RATE};
 const MIX_CHANNELS: usize = 2;
 /// Frames rendered per step when the device does not run at 48 kHz (10 ms).
 const RENDER_CHUNK: usize = 480;
+
+/// The "client" our own voice is played back as while testing the microphone.
+/// Servers hand out ids from the bottom, so this one never meets a real client.
+pub const LOOPBACK: ClientId = ClientId(u16::MAX);
+
+/// Turns a voice packet on its way to the server into the packet the server
+/// would relay to everybody else, so it can go through the normal playback.
+fn relayed(packet: &OutPacket, id: u16) -> Option<InAudioBuf> {
+	// Client to server: packet id (2 bytes), codec (1 byte), Opus data.
+	let data = packet.content().get(3..)?;
+	let out = OutAudio::new(&AudioData::S2C { id, from: LOOPBACK.0, codec: CodecType::OpusVoice, data });
+	InAudioBuf::try_new(Direction::S2C, out.into_vec()).ok()
+}
 
 #[derive(Debug)]
 pub enum PlaybackMsg {
@@ -203,6 +216,14 @@ impl Playback {
 		}
 	}
 
+	/// Plays one of our own outgoing voice packets, as others would hear it.
+	/// `id` counts the packets of the test.
+	pub fn play_loopback(&self, packet: &OutPacket, id: u16) {
+		if let Some(packet) = relayed(packet, id) {
+			self.handle_packet(packet);
+		}
+	}
+
 	/// Sets the local volume of one client (0 = muted for us, 1 = unchanged).
 	pub fn set_client_volume(&self, id: ClientId, volume: f32) {
 		let volume = if volume.is_nan() { 1.0 } else { volume.clamp(0.0, 2.0) };
@@ -242,7 +263,19 @@ mod tests {
 	use super::*;
 	use crate::audio::voice::{VoiceFrame, VoiceProcessor};
 	use crate::audio::{TransmitMode, FRAME_SIZE};
-	use tsproto_packets::packets::{CodecType, Direction, OutAudio};
+
+	#[test]
+	fn loopback_keeps_the_voice_data() {
+		let sent = OutAudio::new(&AudioData::C2S { id: 0, codec: CodecType::OpusVoice, data: &[1, 2, 3] });
+		let back = super::relayed(&sent, 7).unwrap();
+		match back.data().data() {
+			AudioData::S2C { id, from, data, .. } => {
+				assert_eq!((*id, *from), (7, LOOPBACK.0));
+				assert_eq!(*data, &[1, 2, 3]);
+			}
+			other => panic!("unexpected packet {other:?}"),
+		}
+	}
 
 	#[test]
 	fn device_channel_mapping() {
