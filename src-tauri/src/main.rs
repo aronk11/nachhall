@@ -3,6 +3,7 @@
 
 mod config;
 mod hotkeys;
+mod overlay;
 mod secrets;
 mod updater;
 
@@ -60,6 +61,12 @@ impl AppState {
 	}
 }
 
+/// What WebView2 is started with. Interface sounds (someone joins, a poke) must
+/// play without a click first; the first part repeats Tauri's own defaults,
+/// which this replaces. Every window has to pass the same text.
+const BROWSER_ARGS: &str =
+	"--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required";
+
 /// What the UI receives on the `engine` event.
 #[derive(Clone, Serialize)]
 struct Envelope {
@@ -97,6 +104,7 @@ fn sync_hotkeys(app: &AppHandle) -> Option<String> {
 		list.extend(h.toggle_mic.clone().map(|k| (Action::ToggleMic, k)));
 		list.extend(h.toggle_sound.clone().map(|k| (Action::ToggleSound, k)));
 		list.extend(h.toggle_away.clone().map(|k| (Action::ToggleAway, k)));
+		list.extend(h.toggle_overlay.clone().map(|k| (Action::ToggleOverlay, k)));
 	}
 	list.retain(|(_, k)| !k.is_empty());
 	let warnings = state.hotkeys.set_bindings(list);
@@ -119,8 +127,9 @@ fn on_hotkey(app: &AppHandle, action: Action, pressed: bool) {
 			state.set_sound_muted(!state.settings.sound_muted());
 			"sound"
 		}
-		Action::ToggleAway => {
-			// Away lives on the server; the UI knows whether we are and toggles it.
+		Action::ToggleAway | Action::ToggleOverlay => {
+			// Away lives on the server and the overlay in the interface, which
+			// knows the current state of both and toggles it.
 			let _ = app.emit("hotkey", action);
 			return;
 		}
@@ -139,6 +148,8 @@ struct Platform {
 	version: &'static str,
 	/// Hotkeys can be recorded system-wide, mouse buttons included.
 	hook_hotkeys: bool,
+	/// The in-game overlay is available.
+	overlay: bool,
 }
 
 #[tauri::command]
@@ -148,6 +159,7 @@ fn platform(state: State<AppState>) -> Platform {
 		custom_frame: state.custom_frame,
 		version: env!("CARGO_PKG_VERSION"),
 		hook_hotkeys: state.hotkeys.supports_capture(),
+		overlay: overlay::SUPPORTED,
 	}
 }
 
@@ -304,6 +316,14 @@ async fn capture_hotkey(app: AppHandle) -> Result<Captured, String> {
 
 #[tauri::command]
 fn cancel_hotkey_capture(state: State<AppState>) { state.hotkeys.cancel_capture(); }
+
+/// Creates, places, shows or hides the overlay window, whatever is needed to
+/// get from its current state to the wanted one. Async, because windows cannot
+/// be created from a command that blocks the main thread.
+#[tauri::command]
+async fn sync_overlay(app: AppHandle, wanted: bool, visible: bool, anchor: String, scale: f64) -> Result<(), String> {
+	overlay::sync(&app, BROWSER_ARGS, wanted, visible, &anchor, scale)
+}
 
 /// Opens the microphone while the settings are open and nobody is connected,
 /// so the level meter and the voice-activation threshold can be set up.
@@ -487,6 +507,8 @@ fn main() {
 		// alone: that follows NACHHALL_NATIVE_FRAME, not the last session.
 		.plugin(
 			tauri_plugin_window_state::Builder::new()
+				// The overlay is placed anew every time it is shown.
+				.with_denylist(&["overlay"])
 				.with_state_flags(
 					tauri_plugin_window_state::StateFlags::SIZE
 						| tauri_plugin_window_state::StateFlags::POSITION
@@ -531,11 +553,7 @@ fn main() {
 				.inner_size(1240.0, 800.0)
 				.min_inner_size(940.0, 600.0)
 				.background_color(backdrop)
-				// Interface sounds (someone joins, a poke) must play without a click first.
-				// The first part repeats Tauri's own defaults, which this replaces.
-				.additional_browser_args(
-					"--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required",
-				);
+				.additional_browser_args(BROWSER_ARGS);
 			if custom_frame {
 				#[cfg(target_os = "macos")]
 				{
@@ -549,6 +567,12 @@ fn main() {
 			window.build()?;
 			updater::start(app.handle().clone());
 			Ok(())
+		})
+		// The overlay must not keep the app alive once its real window is gone.
+		.on_window_event(|window, event| {
+			if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
+				window.app_handle().exit(0);
+			}
 		})
 		.invoke_handler(tauri::generate_handler![
 			platform,
@@ -569,6 +593,7 @@ fn main() {
 			preview_audio,
 			capture_hotkey,
 			cancel_hotkey_capture,
+			sync_overlay,
 			start_mic_test,
 			stop_mic_test,
 			open_link,

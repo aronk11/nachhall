@@ -66,9 +66,12 @@ export const accentOf = (ap) => (ap.accent === "custom" ? customAccent(ap.hue) :
 const systemDark = window.matchMedia?.("(prefers-color-scheme: dark)");
 const CACHE_KEY = "nachhall.appearance";
 let current = normalizeAppearance(null);
+/** Only a page that applied a look follows the system; the overlay sets its own. */
+let live = false;
 
 export function applyAppearance(raw) {
   current = normalizeAppearance(raw);
+  live = true;
   const ap = current;
   const root = document.documentElement;
   const dark = ap.mode === "dark" || (ap.mode === "system" && (systemDark?.matches ?? true));
@@ -110,5 +113,5 @@ export function applyCachedAppearance() {
 }
 
 systemDark?.addEventListener?.("change", () => {
-  if (current.mode === "system") applyAppearance(current);
+  if (live && current.mode === "system") applyAppearance(current);
 });

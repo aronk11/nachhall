@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.5.0
+
+- Neu: Overlay im Spiel. Ein kleines Feld in einer Bildschirmecke zeigt, wer in deinem Channel ist,
+  wer gerade spricht und wer stumm ist, dazu kurze Hinweise, wenn jemand kommt, geht, dich anstupst
+  oder schreibt. Es nimmt nie den Fokus und lässt jeden Klick durch
+- Es erscheint von selbst, sobald ein Programm im Vollbild vorn ist, und verschwindet auf dem Desktop
+  wieder. Wahlweise bleibt es immer da, oder immer dann, wenn Nachhall nicht vorn ist
+- Neue Einstellungsseite „Overlay“: Ecke, alle oder nur Sprechende, Hinweise, Größe, Deckkraft
+  und ein Tastenkürzel zum Ein- und Ausblenden. Akzentfarbe, Schrift und Ecken folgen „Aussehen“
+- Das Overlay ist ein eigenes Fenster und greift nicht ins Spiel ein. Es braucht dafür randloses
+  Vollbild oder Fenstermodus; nur unter Windows
+- Tastenkürzel festlegen ging in manchen Fällen nicht. Drei Ursachen sind behoben: zweimal
+  geöffnete Einstellungen brachen jede Aufnahme selbst ab; Windows entfernt die Tastenüberwachung
+  stillschweigend, wenn der PC kurz hängt (jetzt wird sie regelmäßig erneuert); und eine Taste,
+  deren Loslassen Nachhall verpasst hatte, galt dauerhaft als gedrückt
+- Kommt beim Festlegen keine Taste über die Überwachung an, zählt die Taste, die das Fenster selbst sieht
+- Läuft die Aufnahme ab, ohne dass etwas gedrückt wurde, sagt Nachhall das, statt still aufzuhören
+
 ## 0.4.1
 
 - Die Kacheln in deinem Channel füllen jetzt den Platz: Nachhall wählt Spaltenzahl und Größe passend

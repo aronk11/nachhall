@@ -22,6 +22,11 @@ const backend = tauri
       listenLocal: (cb) => tauri.event.listen("local-state", (e) => cb(e.payload)),
       /** Hotkeys the UI carries out itself (away). */
       listenHotkey: (cb) => tauri.event.listen("hotkey", (e) => cb(e.payload)),
+      /** The in-game overlay is a second window; it is told what to show. */
+      emitOverlay: (event, payload) => tauri.event.emitTo("overlay", event, payload).catch(() => {}),
+      listenOverlayReady: (cb) => tauri.event.listen("overlay-ready", () => cb()),
+      /** A fullscreen program (a game) came to the front or left it. */
+      listenFullscreen: (cb) => tauri.event.listen("fullscreen", (e) => cb(e.payload)),
       window: tauri.window.getCurrentWindow(),
     }
   : createMock();
@@ -39,7 +44,7 @@ async function call(name, args) {
 // ── State ──────────────────────────────────────────────────
 
 const state = {
-  platform: { os: "browser", customFrame: true, version: "", hookHotkeys: false },
+  platform: { os: "browser", customFrame: true, version: "", hookHotkeys: false, overlay: false },
   config: null,
   session: 0,
   status: "disconnected",
@@ -65,6 +70,13 @@ const state = {
   /** The user asked for a check, so "up to date" and failures are worth showing. */
   updateAsked: false,
   updateLater: false,
+  /** The overlay settings are open: show it now, with sample people if need be. */
+  overlayPreview: false,
+  /** Put away with the hotkey, until the hotkey or a new connection brings it back. */
+  overlayHidden: false,
+  focused: document.hasFocus(),
+  /** A fullscreen program, most likely a game, is in front. */
+  fullscreenApp: false,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -384,7 +396,10 @@ function onStatus({ state: next, detail }) {
   if (next === "connected") {
     banner.hidden = true;
     if ($("app").dataset.view !== "session") showSession();
-    if (previous !== "connected") play("connected");
+    if (previous !== "connected") {
+      play("connected");
+      state.overlayHidden = false;
+    }
     if (previous === "connecting") rememberChannel();
   } else if (next === "reconnecting") {
     banner.hidden = false;
@@ -407,6 +422,7 @@ function onStatus({ state: next, detail }) {
   } else if (next === "connecting" && $("app").dataset.view === "connect") {
     renderConnect();
   }
+  syncOverlay();
 }
 
 function onSnapshot(snap) {
@@ -429,6 +445,7 @@ function onSnapshot(snap) {
   renderStage();
   renderSelf();
   renderChatTabs();
+  pushOverlay();
 }
 
 function onTalking({ clientId, talking }) {
@@ -436,6 +453,7 @@ function onTalking({ clientId, talking }) {
   else state.talking.delete(clientId);
   document.querySelectorAll(`[data-client="${clientId}"]`).forEach((el) => el.classList.toggle("talking", talking));
   if (clientId === state.snap?.ownClientId) $("self").classList.toggle("talking", talking);
+  pushOverlay();
 }
 
 function onMic({ level, transmitting }) {
@@ -699,6 +717,7 @@ async function toggleMic() {
   state.micMuted = !state.micMuted;
   play(state.micMuted ? "micOff" : "micOn");
   renderMutes();
+  pushOverlay();
   await call("set_mic_muted", { muted: state.micMuted });
 }
 
@@ -706,6 +725,7 @@ async function toggleSound() {
   state.soundMuted = !state.soundMuted;
   play(state.soundMuted ? "soundOff" : "soundOn");
   renderMutes();
+  pushOverlay();
   await call("set_sound_muted", { muted: state.soundMuted });
 }
 
@@ -716,13 +736,154 @@ function onLocalState({ micMuted, soundMuted, changed }) {
   if (changed === "mic") play(micMuted ? "micOff" : "micOn");
   else play(soundMuted ? "soundOff" : "soundOn");
   renderMutes();
+  pushOverlay();
 }
 
 function onHotkey(action) {
   if (action === "toggleAway" && state.status === "connected") {
     // From a hotkey there is no time for a dialog: away without a message.
     call("set_away", { message: me()?.away != null ? null : "" });
+  } else if (action === "toggleOverlay") {
+    state.overlayHidden = !state.overlayHidden;
+    syncOverlay();
   }
+}
+
+// ── Overlay: the channel on top of the game ────────────────
+
+const OVERLAY_ANCHORS = ["tl", "tc", "tr", "ml", "mr", "bl", "bc", "br"];
+const OVERLAY_ANCHOR_NAMES = {
+  tl: "Oben links", tc: "Oben Mitte", tr: "Oben rechts", ml: "Mitte links", mr: "Mitte rechts",
+  bl: "Unten links", bc: "Unten Mitte", br: "Unten rechts",
+};
+const OVERLAY_SCALES = [0.85, 1, 1.15, 1.3];
+const DEFAULT_OVERLAY = Object.freeze({
+  enabled: true,
+  anchor: "tl",
+  /** `all`: everyone in the channel. `talking`: only who speaks right now. */
+  show: "all",
+  notify: true,
+  opacity: 0.88,
+  scale: 1,
+  /**
+   * `games`: while a fullscreen program is in front. `away`: whenever Nachhall
+   * itself is not in front. `always`: all the time.
+   */
+  when: "games",
+});
+
+/** Fills gaps and drops values this version does not know. */
+function normalizeOverlay(raw) {
+  const out = { ...DEFAULT_OVERLAY };
+  if (!raw || typeof raw !== "object") return out;
+  for (const key of ["enabled", "notify"]) if (typeof raw[key] === "boolean") out[key] = raw[key];
+  if (OVERLAY_ANCHORS.includes(raw.anchor)) out.anchor = raw.anchor;
+  if (raw.show === "all" || raw.show === "talking") out.show = raw.show;
+  if (["games", "away", "always"].includes(raw.when)) out.when = raw.when;
+  if (Number.isFinite(raw.opacity)) out.opacity = Math.min(1, Math.max(0.4, raw.opacity));
+  if (OVERLAY_SCALES.includes(raw.scale)) out.scale = raw.scale;
+  return out;
+}
+
+/** People for the preview in the settings while nobody real is there. */
+const OVERLAY_SAMPLE = [
+  { id: -1, name: "Du", own: true, talking: false, muted: false, deaf: false, away: false },
+  { id: -2, name: "Mara", own: false, talking: true, muted: false, deaf: false, away: false },
+  { id: -3, name: "Jonas", own: false, talking: false, muted: true, deaf: false, away: false },
+];
+
+/** What the overlay should show right now. `config` lets the settings preview unsaved values. */
+function overlayState(config = state.config.ui.overlay) {
+  const snap = state.snap;
+  const live = snap && (state.status === "connected" || state.status === "reconnecting");
+  let members = OVERLAY_SAMPLE;
+  let channel = "Dein Channel";
+  if (live) {
+    channel = channelById(snap.ownChannelId)?.name ?? "";
+    members = snap.clients
+      .filter((c) => c.channel === snap.ownChannelId && !c.isQuery)
+      .map((c) => {
+        const own = c.id === snap.ownClientId;
+        return {
+          id: c.id,
+          name: c.name,
+          own,
+          talking: state.talking.has(c.id),
+          // Your own mutes apply at once, before the server has confirmed them.
+          muted: own ? state.micMuted : c.inputMuted || !c.inputHardware,
+          deaf: own ? state.soundMuted : c.outputMuted || !c.outputHardware,
+          away: c.away !== null,
+        };
+      })
+      .sort((a, b) => b.own - a.own);
+  }
+  return {
+    config,
+    appearance: state.config.ui.appearance,
+    status: live ? state.status : "preview",
+    channel,
+    members,
+    micMuted: state.micMuted,
+    soundMuted: state.soundMuted,
+  };
+}
+
+let overlayPlaced = "";
+let overlayPlacing = false;
+
+/**
+ * Creates, shows, hides or removes the overlay window as the situation asks.
+ * Requests run one after another, and only the latest wish counts.
+ */
+async function placeOverlay() {
+  if (!state.platform.overlay || !state.config || overlayPlacing) return;
+  overlayPlacing = true;
+  try {
+    for (;;) {
+      const ov = state.config.ui.overlay;
+      const preview = state.overlayPreview;
+      const online = state.status === "connected" || state.status === "reconnecting";
+      const wanted = ov.enabled && (online || preview);
+      const itsTime = ov.when === "always" || (ov.when === "away" ? !state.focused : state.fullscreenApp);
+      const visible = wanted && (preview || (!state.overlayHidden && itsTime));
+      const wish = { wanted, visible, anchor: ov.anchor, scale: ov.scale };
+      const key = JSON.stringify(wish);
+      if (key === overlayPlaced) break;
+      try {
+        await backend.invoke("sync_overlay", wish);
+      } catch (error) {
+        console.warn("overlay", error);
+        break;
+      }
+      overlayPlaced = key;
+    }
+  } finally {
+    overlayPlacing = false;
+  }
+}
+
+function pushOverlay(config) {
+  if (!state.platform.overlay || !state.config?.ui.overlay.enabled) return;
+  backend.emitOverlay?.("overlay-state", overlayState(config));
+}
+
+/** Call after anything the overlay shows or depends on has changed. */
+function syncOverlay() {
+  placeOverlay();
+  pushOverlay();
+}
+
+/** A short line in the overlay: someone came, left, poked or wrote. */
+function overlayNote(kind, name, text) {
+  const ov = state.config?.ui.overlay;
+  if (!state.platform.overlay || !ov?.enabled || !ov.notify) return;
+  backend.emitOverlay?.("overlay-note", { kind, name, text });
+}
+
+/** Chat text without TeamSpeak's formatting tags, cut to what fits a note. */
+function plainText(text) {
+  const plain = String(text).replace(/\[\/?[a-z*]+(?:=[^\]]*)?\]/gi, "").replace(/\s+/g, " ").trim();
+  return plain.length > 160 ? `${plain.slice(0, 159)}…` : plain;
 }
 
 // ── Chat ───────────────────────────────────────────────────
@@ -759,6 +920,7 @@ function onChat(msg) {
     conv = conversation(msg.target.kind);
   }
   pushItem(conv, { kind: "msg", fromId: msg.fromId, name: msg.fromName, own: msg.own, text: msg.text });
+  if (!msg.own) overlayNote("message", `${msg.fromName}:`, plainText(msg.text));
   if (!msg.own && msg.target.kind === "client") {
     play("message");
     attention();
@@ -771,15 +933,18 @@ function onActivity({ kind, name, detail }) {
   switch (kind) {
     case "joinedChannel":
       play("join");
+      overlayNote("join", name, "ist dazugekommen");
       return pushItem(conversation("channel"), { kind: "sys", html: `${b} ist dazugekommen` });
     case "leftChannel":
       play("leave");
+      overlayNote("leave", name, "ist gegangen");
       return pushItem(conversation("channel"), { kind: "sys", html: `${b} ist gegangen` });
     case "connected": return pushItem(conversation("server"), { kind: "sys", html: `${b} ist online${detail ? ` in ${esc(detail)}` : ""}` });
     case "disconnected": return pushItem(conversation("server"), { kind: "sys", html: `${b} ist offline` });
     case "poke":
       play("poke");
       attention();
+      overlayNote("poke", name, detail ? `stupst dich an: ${plainText(detail)}` : "stupst dich an");
       toast(`${name} stupst dich an${detail ? `: ${detail}` : "."}`);
       return pushItem(conversation("server"), { kind: "sys", html: `${b} stupst dich an${detail ? `: ${esc(detail)}` : ""}` });
   }
@@ -944,8 +1109,11 @@ function openChannelMenu(channelId, anchor, at) {
 // ── Modals ─────────────────────────────────────────────────
 
 let modalCleanup = null;
+/** Counts dialogs, so one that is still loading notices it has been replaced. */
+let modalTicket = 0;
 
 function closeModal() {
+  modalTicket += 1;
   modalCleanup?.();
   modalCleanup = null;
   $("modal-root").innerHTML = "";
@@ -1160,7 +1328,11 @@ const HOTKEYS = [
   { id: "toggleMic", title: "Mikrofon an/aus", text: "Schaltet dein Mikrofon stumm oder wieder ein." },
   { id: "toggleSound", title: "Ton an/aus", text: "Du hörst niemanden und bist selbst stumm." },
   { id: "toggleAway", title: "Abwesend", text: "Markiert dich als abwesend oder wieder da." },
+  { id: "toggleOverlay", title: "Overlay ein/aus", text: "Blendet das Overlay im Spiel aus oder wieder ein." },
 ];
+
+/** The ones that make sense on this system. */
+const hotkeyList = () => HOTKEYS.filter((hk) => hk.id !== "toggleOverlay" || state.platform.overlay);
 
 const getBinding = (draft, id) => (id === "pushToTalk" ? draft.audio.pttKey : draft.hotkeys[id]) ?? null;
 function setBinding(draft, id, value) {
@@ -1171,7 +1343,12 @@ function setBinding(draft, id, value) {
 async function openSettings(page = "audio") {
   closeMenu();
   closeModal();
+  // Listing the devices takes a moment. If the settings are asked for again in
+  // that time (a double click), only the last request may go on: two of them
+  // would each listen for clicks, and every hotkey recording would cancel itself.
+  const ticket = modalTicket;
   const devices = (await call("list_devices")) ?? { inputs: [], outputs: [] };
+  if (ticket !== modalTicket) return;
   const draft = structuredClone(state.config);
   const a = draft.audio;
   const hook = state.platform.hookHotkeys;
@@ -1179,6 +1356,8 @@ async function openSettings(page = "audio") {
   let capturing = null;
   /** The modifier pressed first while recording inside the window. */
   let loneModifier = null;
+  /** Lets the window's own key event step in if the system-wide hook stays silent. */
+  let captureFallback = 0;
   // Without a connection the settings open the microphone themselves, so the
   // meter and the voice-activation threshold can be set up beforehand.
   const micTest = state.status !== "connected";
@@ -1247,7 +1426,7 @@ async function openSettings(page = "audio") {
 
   const hotkeyPage = () => `
     <div class="section">Überall, auch im Spiel</div>
-    ${HOTKEYS.map(keyRow).join("")}
+    ${hotkeyList().map(keyRow).join("")}
     <div class="note">${hook
       ? "Klick auf ein Feld und drück die Taste oder Kombination – Maustasten 3 bis 5 gehen auch. Esc bricht ab, Entf entfernt die Belegung. Andere Programme bekommen die Taste weiterhin mit."
       : "Klick auf ein Feld und drück die Taste oder Kombination. Esc bricht ab, Entf entfernt die Belegung. Die Tasten gelten, solange du verbunden bist."}</div>
@@ -1367,6 +1546,67 @@ async function openSettings(page = "audio") {
     commit();
   };
 
+  draft.ui.overlay = normalizeOverlay(draft.ui.overlay);
+  const overlayPage = () => {
+    const ov = draft.ui.overlay;
+    const pick = (key, options) => `
+      <div class="seg" role="radiogroup">
+        ${options.map(([value, label]) => `<button role="radio" aria-checked="${ov[key] === value}" class="${ov[key] === value ? "active" : ""}" data-ov="${key}" data-value="${value}">${label}</button>`).join("")}
+      </div>`;
+    // A little screen: each cell is the corner or edge the overlay goes to.
+    const cells = ["tl", "tc", "tr", "ml", "", "mr", "bl", "bc", "br"].map((id) => id
+      ? `<button class="anchor a-${id}" role="radio" aria-checked="${ov.anchor === id}" data-ov="anchor" data-value="${id}" title="${OVERLAY_ANCHOR_NAMES[id]}" aria-label="${OVERLAY_ANCHOR_NAMES[id]}"></button>`
+      : `<span></span>`).join("");
+    return `
+    <div class="section">Im Spiel</div>
+    <div class="row">
+      <div><b>Overlay anzeigen</b><small>Zeigt über dem Spiel, wer in deinem Channel ist und wer gerade spricht.</small></div>
+      <button class="switch" role="switch" aria-checked="${ov.enabled}" data-action="toggle-overlay" aria-label="Overlay anzeigen"></button>
+    </div>
+    ${ov.enabled ? `
+    <div class="row">
+      <div><b>Position</b><small>${OVERLAY_ANCHOR_NAMES[ov.anchor]} auf dem Hauptbildschirm. Solange diese Seite offen ist, siehst du das Overlay dort zur Probe.</small></div>
+      <div class="anchor-grid" role="radiogroup" aria-label="Position des Overlays">${cells}</div>
+    </div>
+    <div class="row">
+      <div><b>Wann es zu sehen ist</b><small>${{
+        games: "Solange ein Programm im Vollbild vorn ist, auch im randlosen Vollbild.",
+        away: "Immer, wenn das Nachhall-Fenster nicht vorn ist.",
+        always: "Durchgehend, auch über Nachhall selbst.",
+      }[ov.when]}</small></div>
+      ${pick("when", [["games", "Im Spiel"], ["away", "Im Hintergrund"], ["always", "Immer"]])}
+    </div>
+    <div class="row">
+      <div><b>Wer zu sehen ist</b><small>${ov.show === "all" ? "Alle in deinem Channel; wer spricht, leuchtet auf." : "Nur wer gerade spricht – sonst bleibt der Bildschirm frei."}</small></div>
+      ${pick("show", [["all", "Alle im Channel"], ["talking", "Nur wer spricht"]])}
+    </div>
+    <div class="row">
+      <div><b>Hinweise</b><small>Kurze Zeile, wenn jemand kommt, geht, dich anstupst oder schreibt.</small></div>
+      <button class="switch" role="switch" aria-checked="${ov.notify}" data-action="toggle-overlay-notify" aria-label="Hinweise im Overlay"></button>
+    </div>
+
+    <div class="section">Darstellung</div>
+    <div class="row">
+      <div><b>Größe</b><small>Akzentfarbe, Schrift und Ecken kommen aus „Aussehen“.</small></div>
+      <div class="seg" role="radiogroup">
+        ${OVERLAY_SCALES.map((s) => `<button role="radio" aria-checked="${ov.scale === s}" class="${ov.scale === s ? "active" : ""}" data-ov="scale" data-value="${s}">${Math.round(s * 100)} %</button>`).join("")}
+      </div>
+    </div>
+    <div class="slider-row">
+      <label><span>Deckkraft des Hintergrunds</span><output>${pct(ov.opacity)}</output></label>
+      <input type="range" min="40" max="100" step="2" value="${Math.round(ov.opacity * 100)}" style="--fill:${(ov.opacity - 0.4) / 0.6 * 100}%" data-range="overlayOpacity" aria-label="Deckkraft des Overlays">
+    </div>
+
+    <div class="section">Tastenkürzel</div>
+    ${keyRow(HOTKEYS.find((hk) => hk.id === "toggleOverlay"))}
+    <div class="note">Das Overlay ist ein eigenes Fenster über dem Spiel und greift nicht ins Spiel ein, Anti-Cheat hat damit nichts zu tun. Dafür muss das Spiel im randlosen Vollbild („Borderless“) oder im Fenster laufen. Über exklusivem Vollbild ist es nicht zu sehen.</div>` : ""}`;
+  };
+  const setOverlay = (change) => {
+    change(draft.ui.overlay);
+    render();
+    commit();
+  };
+
   /** While an identity is being taken over, its buttons wait. */
   let importing = false;
   const identityCard = (f) => {
@@ -1422,10 +1662,17 @@ async function openSettings(page = "audio") {
 
   const pages = [
     ["audio", "Audio", "sliders", audioPage], ["hotkeys", "Tastenkürzel", "keyboard", hotkeyPage], ["appearance", "Aussehen", "palette", appearancePage],
+    ...(state.platform.overlay ? [["overlay", "Overlay", "layers", overlayPage]] : []),
     ["identity", "Identität", "id", identityPage], ["general", "Allgemein", "settings", generalPage],
   ];
   let shownPage = null;
   const render = () => {
+    // The overlay shows itself for as long as its settings are open.
+    const preview = page === "overlay";
+    if (state.overlayPreview !== preview) {
+      state.overlayPreview = preview;
+      syncOverlay();
+    }
     const tabs = pages.map(([id, label, ic]) => `<button role="tab" aria-selected="${page === id}" class="${page === id ? "active" : ""}" data-page="${id}">${icon(ic)} ${label}</button>`).join("");
     const [, title, , draw] = pages.find(([id]) => id === page) ?? pages[0];
     const body = draw();
@@ -1467,7 +1714,9 @@ async function openSettings(page = "audio") {
       config.ui.soundVolume = snapshot.ui.soundVolume;
       config.ui.autoConnect = snapshot.ui.autoConnect;
       config.ui.appearance = snapshot.ui.appearance;
+      config.ui.overlay = snapshot.ui.overlay;
     });
+    syncOverlay();
     if ($("app").dataset.view === "session") renderSelf();
     else renderMutes();
   };
@@ -1477,6 +1726,7 @@ async function openSettings(page = "audio") {
     const id = capturing;
     capturing = null;
     loneModifier = null;
+    clearTimeout(captureFallback);
     if (!id) return;
     if (result.result === "bound") {
       const other = HOTKEYS.find((hk) => hk.id !== id && getBinding(draft, hk.id) === result.binding);
@@ -1487,9 +1737,27 @@ async function openSettings(page = "audio") {
       setBinding(draft, id, result.binding);
     } else if (result.result === "cleared") {
       setBinding(draft, id, null);
+    } else if (result.result === "timedOut") {
+      toast("Es wurde keine Taste gedrückt. Klick das Feld noch einmal an, um es erneut zu versuchen.");
     }
     render();
-    if (result.result !== "cancelled") commit();
+    if (result.result === "bound" || result.result === "cleared") commit();
+  };
+
+  /**
+   * A key seen by the window itself while recording. Without the hook that is
+   * the recording. With it, the hook normally reports the same key first; only
+   * if it stays silent (Windows can drop a hook without telling) does this count.
+   */
+  const settleCapture = (result) => {
+    if (!hook) return finishCapture(result);
+    const id = capturing;
+    clearTimeout(captureFallback);
+    captureFallback = setTimeout(() => {
+      if (capturing !== id) return;
+      finishCapture(result);
+      backend.invoke("cancel_hotkey_capture").catch(() => {});
+    }, 350);
   };
 
   const startCapture = async (id) => {
@@ -1497,9 +1765,11 @@ async function openSettings(page = "audio") {
       const same = capturing === id;
       if (hook) backend.invoke("cancel_hotkey_capture").catch(() => {});
       capturing = null;
+      clearTimeout(captureFallback);
       render();
       if (same) return;
     }
+    loneModifier = null;
     capturing = id;
     render();
     if (!hook) return; // The window's key handler records instead.
@@ -1517,21 +1787,21 @@ async function openSettings(page = "audio") {
     // While recording, keys belong to the recorder: Esc must not close the dialog.
     e.preventDefault();
     e.stopPropagation();
-    if (hook || e.repeat) return;
+    if (e.repeat) return;
     if (isModifierCode(e.code)) {
       loneModifier ??= e.code;
       return;
     }
     const plain = !e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey;
-    if (plain && e.code === "Escape") finishCapture({ result: "cancelled" });
-    else if (plain && (e.code === "Backspace" || e.code === "Delete")) finishCapture({ result: "cleared" });
-    else finishCapture({ result: "bound", binding: bindingFromEvent(e) });
+    if (plain && e.code === "Escape") settleCapture({ result: "cancelled" });
+    else if (plain && (e.code === "Backspace" || e.code === "Delete")) settleCapture({ result: "cleared" });
+    else settleCapture({ result: "bound", binding: bindingFromEvent(e) });
   };
   const onKeyUp = (e) => {
-    if (!capturing || hook) return;
+    if (!capturing) return;
     e.preventDefault();
     e.stopPropagation();
-    if (loneModifier === e.code) finishCapture({ result: "bound", binding: e.code });
+    if (loneModifier === e.code) settleCapture({ result: "bound", binding: e.code });
   };
   const onClick = (e) => {
     const target = e.target;
@@ -1540,8 +1810,15 @@ async function openSettings(page = "audio") {
     const sound = target.closest("[data-sound]")?.dataset.sound;
     const action = target.closest("[data-action]")?.dataset.action;
     const look = target.closest("[data-ap]")?.dataset;
+    const over = target.closest("[data-ov]")?.dataset;
     if (look) {
       setAppearance((ap) => { ap[look.ap] = look.ap === "scale" ? Number(look.value) : look.value; });
+    } else if (over) {
+      setOverlay((ov) => { ov[over.ov] = over.ov === "scale" ? Number(over.value) : over.value; });
+    } else if (action === "toggle-overlay") {
+      setOverlay((ov) => { ov.enabled = !ov.enabled; });
+    } else if (action === "toggle-overlay-notify") {
+      setOverlay((ov) => { ov.notify = !ov.notify; });
     } else if (action === "toggle-black") {
       setAppearance((ap) => { ap.black = !ap.black; });
     } else if (action === "toggle-motion") {
@@ -1587,9 +1864,11 @@ async function openSettings(page = "audio") {
     const key = el.dataset.range;
     const v = Number(el.value) / 100;
     if (key === "soundVolume") draft.ui.soundVolume = v;
+    else if (key === "overlayOpacity") draft.ui.overlay.opacity = v;
     // The threshold slider is perceptual (square-root scale), like the meter.
     else a[key] = key === "vadThreshold" ? v * v : v;
-    el.style.setProperty("--fill", `${(Number(el.value) / Number(el.max)) * 100}%`);
+    const [min, max] = [Number(el.min), Number(el.max)];
+    el.style.setProperty("--fill", `${((Number(el.value) - min) / (max - min)) * 100}%`);
     el.closest(".slider-row").querySelector("output").textContent = pct(v);
   };
   const onInput = (e) => {
@@ -1603,7 +1882,9 @@ async function openSettings(page = "audio") {
     }
     if (!e.target.dataset?.range) return;
     readRange(e.target);
-    if (e.target.dataset.range !== "soundVolume") backend.invoke("preview_audio", { audio: a }).catch(() => {});
+    // Live while dragging; saved when the slider is let go.
+    if (e.target.dataset.range === "overlayOpacity") pushOverlay(draft.ui.overlay);
+    else if (e.target.dataset.range !== "soundVolume") backend.invoke("preview_audio", { audio: a }).catch(() => {});
   };
   const onChange = (e) => {
     if (e.target.dataset?.hue !== undefined) draft.ui.appearance.hue = Number(e.target.value);
@@ -1630,7 +1911,12 @@ async function openSettings(page = "audio") {
     root.removeEventListener("click", onClick);
     root.removeEventListener("input", onInput);
     root.removeEventListener("change", onChange);
+    clearTimeout(captureFallback);
     if (capturing && hook) backend.invoke("cancel_hotkey_capture").catch(() => {});
+    if (state.overlayPreview) {
+      state.overlayPreview = false;
+      syncOverlay();
+    }
     if (micTest) backend.invoke("stop_mic_test").catch(() => {});
     // Drop any slider preview that was never committed.
     backend.invoke("preview_audio", { audio: state.config.audio }).catch(() => {});
@@ -1821,7 +2107,7 @@ function setPtt(down) {
 /** With the system-wide hook, bound keys are handled there, also while the window has focus. */
 function handledByHook(e) {
   if (!state.platform.hookHotkeys || !state.config) return false;
-  return ["pushToTalk", "toggleMic", "toggleSound", "toggleAway"].some((id) => bindingMatches(hotkeyFor(id), e));
+  return HOTKEYS.some(({ id }) => bindingMatches(hotkeyFor(id), e));
 }
 
 document.addEventListener("keydown", (e) => {
@@ -1883,9 +2169,13 @@ document.addEventListener("keyup", (e) => {
 window.addEventListener("blur", () => {
   // Never keep transmitting because the key-up went to another window.
   if (!state.platform.hookHotkeys) setPtt(false);
+  state.focused = false;
+  placeOverlay();
 });
 
 window.addEventListener("focus", () => {
+  state.focused = true;
+  placeOverlay();
   if (state.unseen) {
     state.unseen = 0;
     updateTitle();
@@ -1913,6 +2203,7 @@ async function start() {
   state.platform = { ...state.platform, ...((await call("platform")) ?? {}) };
   state.config = await backend.invoke("load_config");
   state.config.ui.appearance = applyAppearance(state.config.ui.appearance);
+  state.config.ui.overlay = normalizeOverlay(state.config.ui.overlay);
   configureSounds(state.config.ui);
   state.form.nickname = state.config.nickname;
   state.form.address = state.config.ui.lastServer?.address ?? "";
@@ -1929,6 +2220,12 @@ async function start() {
   await backend.listen(onEngine);
   await backend.listenLocal?.(onLocalState);
   await backend.listenHotkey?.(onHotkey);
+  // A freshly opened overlay asks for what to show.
+  await backend.listenOverlayReady?.(() => pushOverlay());
+  await backend.listenFullscreen?.((on) => {
+    state.fullscreenApp = on;
+    placeOverlay();
+  });
   if (backend.listenUpdate) {
     await backend.listenUpdate(onUpdate);
     state.update = (await call("update_status")) ?? state.update;

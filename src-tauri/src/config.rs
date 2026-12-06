@@ -29,6 +29,7 @@ pub struct HotkeyConfig {
 	pub toggle_mic: Option<String>,
 	pub toggle_sound: Option<String>,
 	pub toggle_away: Option<String>,
+	pub toggle_overlay: Option<String>,
 }
 
 /// The server to reconnect to on the next start.
@@ -55,6 +56,9 @@ pub struct UiConfig {
 	/// Colour scheme, accent, type, size and so on. The interface owns the shape
 	/// and fills in whatever is missing, so this is stored as it comes.
 	pub appearance: serde_json::Value,
+	/// The in-game overlay: on or off, corner, what it shows. Owned by the
+	/// interface in the same way.
+	pub overlay: serde_json::Value,
 }
 
 impl Default for UiConfig {
@@ -66,6 +70,7 @@ impl Default for UiConfig {
 			identity_hint_dismissed: false,
 			last_server: None,
 			appearance: serde_json::Value::Null,
+			overlay: serde_json::Value::Null,
 		}
 	}
 }

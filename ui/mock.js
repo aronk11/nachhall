@@ -47,7 +47,7 @@ const DEFAULT_CONFIG = {
     mode: "voiceActivity", vadThreshold: 0.12, inputGain: 1, masterVolume: 1,
     denoise: true, inputDevice: null, outputDevice: null, pttKey: "F13",
   },
-  hotkeys: { toggleMic: "Mouse4", toggleSound: "Ctrl+Shift+KeyH", toggleAway: null },
+  hotkeys: { toggleMic: "Mouse4", toggleSound: "Ctrl+Shift+KeyH", toggleAway: null, toggleOverlay: null },
   ui: { sounds: true, soundVolume: 0.5, autoConnect: false, lastServer: null },
 };
 
@@ -142,7 +142,9 @@ export function createMock() {
   };
 
   const commands = {
-    platform: () => ({ os: "browser", customFrame: true, version: "0.4.1", hookHotkeys: false }),
+    platform: () => ({ os: "browser", customFrame: true, version: "0.5.0", hookHotkeys: false, overlay: true }),
+    // There is no second window in a browser; `overlay.html` has its own demo.
+    sync_overlay: () => {},
     load_config: () => structuredClone(config),
     save_config: ({ config: next }) => { config = structuredClone(next); return null; },
     preview_audio: ({ audio }) => { config.audio = { ...config.audio, ...audio }; },
@@ -189,7 +191,7 @@ export function createMock() {
     update_status: () => ({ state: "idle" }),
     // Plays through a fake update so the update card can be worked on in the browser.
     check_update: () => {
-      const v = "0.4.1";
+      const v = "0.5.0";
       updateListener({ state: "checking" });
       later(700, () => updateListener({ state: "downloading", version: v, percent: 40 }));
       later(1400, () => updateListener({ state: "ready", version: v, notes: "- Avatare im Channel-Baum\n- Push-to-Talk mit Maustasten" }));

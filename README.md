@@ -30,8 +30,11 @@ bekommt das Update beim Schließen installiert. Von Hand: „Nach Updates suchen
 - Channel-Baum in Server-Reihenfolge inklusive Spacer, Suche, Beitreten (auch mit Passwort)
 - „Bühne“: die Leute in deinem Channel als Kacheln, wer spricht, leuchtet
 - Sprechen und Hören über Opus, Rauschunterdrückung (RNNoise), Sprachaktivierung, Push-to-Talk oder Dauersenden
-- Globale Tastenkürzel für Push-to-Talk, Mikrofon, Ton und Abwesend, mit Kombinationen und Maustasten 3–5.
-  Unter Windows über einen Eingabe-Hook: geht auch im Spiel und nimmt die Taste niemandem weg
+- Globale Tastenkürzel für Push-to-Talk, Mikrofon, Ton, Abwesend und das Overlay, mit Kombinationen und
+  Maustasten 3–5. Unter Windows über einen Eingabe-Hook: geht auch im Spiel und nimmt die Taste niemandem weg
+- Overlay im Spiel (Windows): wer im Channel ist und wer spricht, in einer Bildschirmecke über dem Spiel,
+  mit Hinweisen auf Kommen, Gehen, Anstupser und Nachrichten. Ein eigenes Fenster, das nie den Fokus
+  nimmt und Klicks durchlässt; ins Spiel wird nichts eingeschleust
 - Lautstärke pro Person, für sich stummschalten
 - Chat: Channel, Server, privat, Anstupsen; klickbare Links, ts3server://-Links verbinden direkt
 - „Einladen“ kopiert einen ts3server://-Link in deinen Channel
@@ -110,8 +113,9 @@ Das TeamSpeak-Protokoll selbst kommt von [tsclientlib](https://github.com/ReSpea
 
 ## Was geprüft ist
 
-- 31 automatische Tests: Channel-Reihenfolge, Spacer, Resampler, Sprach-Gate, Tastenkürzel,
-  Opus hin und zurück durch den Mixer, Lautstärken, Identität, TeamSpeak-Identitäten lesen, Einstellungen
+- 33 automatische Tests: Channel-Reihenfolge, Spacer, Resampler, Sprach-Gate, Tastenkürzel,
+  Opus hin und zurück durch den Mixer, Lautstärken, Identität, TeamSpeak-Identitäten lesen, Einstellungen,
+  Position des Overlays und Vollbild-Erkennung
 - Der Fehlerpfad „Server nicht erreichbar“ und „kein Audiogerät“ lief real durch
 - Die Oberfläche wurde mit dem Schein-Server im Browser durchgeklickt
 
@@ -119,11 +123,16 @@ Das TeamSpeak-Protokoll selbst kommt von [tsclientlib](https://github.com/ReSpea
 
 **Noch nicht geprüft:** eine Verbindung zu einem echten TeamSpeak-Server und echte Audiogeräte.
 Der erste Start gegen deinen Server ist also der eigentliche Test. macOS ist ungetestet.
+Das Overlay (seit 0.5.0) ist im Browser mit Beispieldaten geprüft, aber noch nicht über einem echten Spiel.
 
 ## Bekannte Lücken
 
 - Außerhalb von Windows reservieren globale Tasten die Taste für andere Programme und können keine
   Maustasten; sie gelten nur, solange man verbunden ist. Unter Wayland gibt es keine globalen Tasten
+- Das Overlay gibt es nur unter Windows, und es liegt nur über Spielen im randlosen Vollbild oder im
+  Fenster, nicht über exklusivem Vollbild
+- Läuft ein Spiel mit Administratorrechten, sieht Nachhall dessen Tastendrücke nicht (das verhindert
+  Windows); Tastenkürzel gehen dort nur, wenn auch Nachhall als Administrator läuft
 - Hinweistöne kommen über das Standard-Ausgabegerät des Systems, nicht über das in Nachhall gewählte
 - Keine Avatare, Server-Icons, Dateiübertragung, Whisper, Channel-Verwaltung
 - Nachhall registriert sich nicht als Standardprogramm für ts3server://-Links im Browser

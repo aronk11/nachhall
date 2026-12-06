@@ -668,6 +668,20 @@ input[type="range"]::-moz-range-thumb { width: 14px; height: 14px; border: 0; bo
 .about .version { font-size: 12.5px; }
 
 /* Appearance page */
+/* Overlay position: a small screen with eight places to put it. */
+.anchor-grid { flex: none; display: grid; grid-template-columns: repeat(3, 34px); grid-template-rows: repeat(3, 21px); padding: 3px; border-radius: var(--r-m); background: var(--sunk); border: 1px solid var(--line-strong); }
+.anchor { display: flex; padding: 4px; border-radius: max(calc(var(--r-m) - 3px), 0px); }
+.anchor::before { content: ""; width: 13px; height: 6px; border-radius: 1.5px; background: var(--line-strong); transition: background 0.12s; }
+.anchor:hover { background: var(--hover); }
+.anchor:hover::before { background: var(--dim); }
+.anchor[aria-checked="true"]::before { background: var(--accent); }
+.a-tl, .a-tc, .a-tr { align-items: flex-start; }
+.a-ml, .a-mr { align-items: center; }
+.a-bl, .a-bc, .a-br { align-items: flex-end; }
+.a-tl, .a-ml, .a-bl { justify-content: flex-start; }
+.a-tc, .a-bc { justify-content: center; }
+.a-tr, .a-mr, .a-br { justify-content: flex-end; }
+
 .swatches { display: flex; flex-wrap: wrap; gap: 8px; padding: 4px 0 2px; }
 .swatch { width: 30px; height: 30px; border-radius: var(--r-av); background: var(--sw); position: relative; }
 .swatch:hover { transform: scale(1.08); }

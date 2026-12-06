@@ -1,4 +1,4 @@
-//! Global hotkeys: push-to-talk, mute toggles and away.
+//! Global hotkeys: push-to-talk, mute toggles, away and the overlay.
 //!
 //! On Windows a low-level keyboard and mouse hook watches all input without
 //! swallowing it. The key keeps working in the game, mouse side buttons can be
@@ -18,6 +18,7 @@ pub enum Action {
 	ToggleMic,
 	ToggleSound,
 	ToggleAway,
+	ToggleOverlay,
 }
 
 const CTRL: u8 = 1;
@@ -82,8 +83,11 @@ pub enum Captured {
 	Bound(String),
 	/// Backspace or Delete: remove the binding.
 	Cleared,
-	/// Escape or timeout.
+	/// Escape, or another recording took over.
 	Cancelled,
+	/// Nothing was pressed in time.
+	#[cfg_attr(not(windows), allow(dead_code))]
+	TimedOut,
 }
 
 /// Picks the binding for `key` given the modifiers held. Extra modifiers are
@@ -101,17 +105,24 @@ pub use win::Hotkeys;
 
 #[cfg(windows)]
 mod win {
-	use std::collections::{HashMap, HashSet};
+	use std::collections::HashMap;
+	use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 	use std::sync::mpsc::{self, Receiver, Sender};
 	use std::sync::{Arc, Mutex, OnceLock, RwLock};
-	use std::time::Duration;
+	use std::time::{Duration, Instant};
 
 	use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
+	use windows_sys::Win32::Foundation::HMODULE;
 	use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+	use windows_sys::Win32::System::Threading::{
+		GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
+	};
+	use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 	use windows_sys::Win32::UI::WindowsAndMessaging::{
-		CallNextHookEx, DispatchMessageW, GetMessageW, SetWindowsHookExW, TranslateMessage, HC_ACTION,
-		KBDLLHOOKSTRUCT, LLKHF_EXTENDED, MSG, MSLLHOOKSTRUCT, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_KEYUP,
-		WM_MBUTTONDOWN, WM_MBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_XBUTTONDOWN, WM_XBUTTONUP,
+		CallNextHookEx, DispatchMessageW, GetMessageW, PostThreadMessageW, SetTimer, SetWindowsHookExW,
+		TranslateMessage, UnhookWindowsHookEx, HC_ACTION, HHOOK, KBDLLHOOKSTRUCT, LLKHF_EXTENDED, MSG,
+		MSLLHOOKSTRUCT, WH_KEYBOARD_LL, WH_MOUSE_LL, WM_APP, WM_KEYDOWN, WM_KEYUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
+		WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WM_XBUTTONDOWN, WM_XBUTTONUP,
 	};
 
 	use super::{modifier_of, resolve, Action, Binding, Captured};
@@ -122,6 +133,27 @@ mod win {
 	}
 
 	static RAW: OnceLock<Sender<Raw>> = OnceLock::new();
+
+	/// The thread that owns the hooks, so it can be asked to set them again.
+	static HOOK_THREAD: AtomicU32 = AtomicU32::new(0);
+
+	/// Thread message: set the hooks again now.
+	const RENEW: u32 = WM_APP + 1;
+
+	/// Windows drops a low-level hook without a word once its thread answered too
+	/// slowly, and a system that stalls while a game loads is enough for that.
+	/// Nothing reports it, so the hooks are simply set again every so often.
+	const RENEW_EVERY_MS: u32 = 20_000;
+
+	/// Installs both hooks. Must run on the thread that pumps their messages.
+	unsafe fn set_hooks(module: HMODULE) -> (HHOOK, HHOOK) {
+		unsafe {
+			(
+				SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook), module, 0),
+				SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook), module, 0),
+			)
+		}
+	}
 
 	unsafe extern "system" fn keyboard_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
 		if code == HC_ACTION as i32 {
@@ -248,7 +280,24 @@ mod win {
 		Some(name.into())
 	}
 
+	/// A key that went down and has not come up yet, as far as the hook saw.
+	struct Held {
+		vk: u32,
+		seen: Instant,
+	}
+
+	/// A key that is held repeats faster than this; an older entry means its
+	/// release was never seen (lock screen, an elevated window) and it is stale.
+	const REPEAT_WINDOW: Duration = Duration::from_millis(1500);
+
+	fn is_down(vk: u32) -> bool {
+		// SAFETY: plain query of the keyboard state, no pointers involved.
+		unsafe { GetAsyncKeyState(vk as i32) < 0 }
+	}
+
 	struct Capture {
+		/// Tells requests apart, so one that ends late cannot clear a newer one.
+		id: u64,
 		reply: Sender<Captured>,
 		/// A modifier pressed on its own; it becomes the binding if released without another key.
 		lone_modifier: Option<String>,
@@ -257,36 +306,44 @@ mod win {
 	struct Worker<F> {
 		bindings: Arc<RwLock<Vec<(Action, Binding)>>>,
 		capture: Arc<Mutex<Option<Capture>>>,
-		held: HashSet<String>,
+		held: HashMap<String, Held>,
 		/// Which key started which action, so the release ends exactly that one.
 		active: HashMap<String, Action>,
 		on_action: F,
 	}
 
 	impl<F: Fn(Action, bool)> Worker<F> {
-		fn mods(&self, except: &str) -> u8 {
-			self.held.iter().filter(|k| k.as_str() != except).filter_map(|k| modifier_of(k)).fold(0, |a, m| a | m)
+		fn mods(&mut self, except: &str) -> u8 {
+			// A modifier whose release was missed must not stick to every later key.
+			self.held.retain(|name, h| name == except || modifier_of(name).is_none() || is_down(h.vk));
+			self.held.keys().filter(|k| k.as_str() != except).filter_map(|k| modifier_of(k)).fold(0, |a, m| a | m)
 		}
 
 		fn run(mut self, rx: Receiver<Raw>) {
 			while let Ok(raw) = rx.recv() {
-				let (name, down) = match raw {
+				let (name, vk, down) = match raw {
 					Raw::Key { vk, scan, extended, down } => match key_name(vk, scan, extended) {
-						Some(n) => (n, down),
+						Some(n) => (n, vk, down),
 						None => continue,
 					},
-					Raw::Mouse { button, down } => (format!("Mouse{button}"), down),
+					// VK_MBUTTON, VK_XBUTTON1 and VK_XBUTTON2 are 4, 5 and 6.
+					Raw::Mouse { button, down } => (format!("Mouse{button}"), u32::from(button) + 1, down),
 				};
 				if down {
-					self.on_down(name);
+					self.on_down(name, vk);
 				} else {
 					self.on_up(name);
 				}
 			}
 		}
 
-		fn on_down(&mut self, name: String) {
-			let repeat = !self.held.insert(name.clone());
+		fn on_down(&mut self, name: String, vk: u32) {
+			let now = Instant::now();
+			let repeat = match self.held.insert(name.clone(), Held { vk, seen: now }) {
+				// Mouse buttons never repeat, so a second press is always a new one.
+				Some(old) => !name.starts_with("Mouse") && now.duration_since(old.seen) < REPEAT_WINDOW,
+				None => false,
+			};
 			let mods = self.mods(&name);
 			{
 				let mut capture = self.capture.lock().unwrap_or_else(|e| e.into_inner());
@@ -352,21 +409,34 @@ mod win {
 				let worker = Worker {
 					bindings: bindings.clone(),
 					capture: capture.clone(),
-					held: HashSet::new(),
+					held: HashMap::new(),
 					active: HashMap::new(),
 					on_action,
 				};
 				let _ = std::thread::Builder::new().name("hotkeys".into()).spawn(move || worker.run(rx));
 				let _ = std::thread::Builder::new().name("input-hook".into()).spawn(|| unsafe {
 					let module = GetModuleHandleW(std::ptr::null());
-					let kb = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_hook), module, 0);
-					let ms = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook), module, 0);
-					if kb.is_null() || ms.is_null() {
+					HOOK_THREAD.store(GetCurrentThreadId(), Ordering::Relaxed);
+					// All input of the system waits for this thread to answer, so it goes
+					// first. It only ever hands an event to the worker and returns.
+					SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+					let mut hooks = set_hooks(module);
+					if hooks.0.is_null() || hooks.1.is_null() {
 						tracing::warn!("could not install input hooks; hotkeys only work while focused");
 					}
+					SetTimer(std::ptr::null_mut(), 0, RENEW_EVERY_MS, None);
 					// The hooks are called on this thread, which therefore has to pump messages.
 					let mut msg: MSG = std::mem::zeroed();
 					while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+						if msg.hwnd.is_null() && matches!(msg.message, WM_TIMER | RENEW) {
+							for hook in [hooks.0, hooks.1] {
+								if !hook.is_null() {
+									UnhookWindowsHookEx(hook);
+								}
+							}
+							hooks = set_hooks(module);
+							continue;
+						}
 						TranslateMessage(&msg);
 						DispatchMessageW(&msg);
 					}
@@ -385,10 +455,29 @@ mod win {
 
 		/// Waits for the next key or mouse button, anywhere on the system.
 		pub fn capture(&self, timeout: Duration) -> Captured {
+			static NEXT: AtomicU64 = AtomicU64::new(1);
+			let id = NEXT.fetch_add(1, Ordering::Relaxed);
 			let (reply, rx) = mpsc::channel();
-			*self.capture.lock().unwrap_or_else(|e| e.into_inner()) = Some(Capture { reply, lone_modifier: None });
-			let result = rx.recv_timeout(timeout).unwrap_or(Captured::Cancelled);
-			self.capture.lock().unwrap_or_else(|e| e.into_inner()).take();
+			// In case the hooks were dropped meanwhile: the key to record must arrive.
+			let thread = HOOK_THREAD.load(Ordering::Relaxed);
+			if thread != 0 {
+				// SAFETY: posts a plain message without pointers to our own thread.
+				unsafe { PostThreadMessageW(thread, RENEW, 0, 0) };
+			}
+			{
+				let mut slot = self.capture.lock().unwrap_or_else(|e| e.into_inner());
+				// A request that is still waiting gives way to the new one.
+				if let Some(old) = slot.replace(Capture { id, reply, lone_modifier: None }) {
+					let _ = old.reply.send(Captured::Cancelled);
+				}
+			}
+			let result = rx.recv_timeout(timeout).unwrap_or(Captured::TimedOut);
+			// Only our own request is cleared: a newer one may already be waiting,
+			// and taking that away would leave it deaf until it times out.
+			let mut slot = self.capture.lock().unwrap_or_else(|e| e.into_inner());
+			if slot.as_ref().is_some_and(|c| c.id == id) {
+				slot.take();
+			}
 			result
 		}
 
