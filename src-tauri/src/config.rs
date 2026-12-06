@@ -53,6 +53,9 @@ pub struct UiConfig {
 	/// The user said no to taking over the TeamSpeak identity; do not ask again.
 	pub identity_hint_dismissed: bool,
 	pub last_server: Option<LastServer>,
+	/// Which channels have a password in the system's credential store, as
+	/// `address|channel path`. Only the names live here, never the passwords.
+	pub channel_passwords: Vec<String>,
 	/// Colour scheme, accent, type, size and so on. The interface owns the shape
 	/// and fills in whatever is missing, so this is stored as it comes.
 	pub appearance: serde_json::Value,
@@ -69,6 +72,7 @@ impl Default for UiConfig {
 			auto_connect: false,
 			identity_hint_dismissed: false,
 			last_server: None,
+			channel_passwords: Vec::new(),
 			appearance: serde_json::Value::Null,
 			overlay: serde_json::Value::Null,
 		}

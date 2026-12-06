@@ -27,7 +27,8 @@ bekommt das Update beim Schließen installiert. Von Hand: „Nach Updates suchen
 - Verbinden per Adresse, Nickname und Serverpasswort; Lesezeichen mit gespeichertem Passwort
   (im System-Schlüsselbund, nicht in der Einstellungsdatei)
 - Auf Wunsch automatisch verbinden beim Start, zurück in den zuletzt genutzten Channel
-- Channel-Baum in Server-Reihenfolge inklusive Spacer, Suche, Beitreten (auch mit Passwort)
+- Channel-Baum in Server-Reihenfolge inklusive Spacer, Suche, Beitreten (auch mit Passwort, das sich
+  merken lässt und dann wie die Server-Passwörter im System-Schlüsselbund liegt)
 - „Bühne“: die Leute in deinem Channel als Kacheln, wer spricht, leuchtet
 - Sprechen und Hören über Opus, Rauschunterdrückung (RNNoise), Sprachaktivierung, Push-to-Talk oder Dauersenden
 - Globale Tastenkürzel für Push-to-Talk, Mikrofon, Ton, Abwesend und das Overlay, mit Kombinationen und

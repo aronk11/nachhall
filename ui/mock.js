@@ -48,7 +48,7 @@ const DEFAULT_CONFIG = {
     denoise: true, inputDevice: null, outputDevice: null, pttKey: "F13",
   },
   hotkeys: { toggleMic: "Mouse4", toggleSound: "Ctrl+Shift+KeyH", toggleAway: null, toggleOverlay: null },
-  ui: { sounds: true, soundVolume: 0.5, autoConnect: false, lastServer: null },
+  ui: { sounds: true, soundVolume: 0.5, autoConnect: false, lastServer: null, channelPasswords: [] },
 };
 
 export function createMock() {
@@ -142,7 +142,7 @@ export function createMock() {
   };
 
   const commands = {
-    platform: () => ({ os: "browser", customFrame: true, version: "0.5.0", hookHotkeys: false, overlay: true }),
+    platform: () => ({ os: "browser", customFrame: true, version: "0.5.1", hookHotkeys: false, overlay: true }),
     // There is no second window in a browser; `overlay.html` has its own demo.
     sync_overlay: () => {},
     load_config: () => structuredClone(config),
@@ -191,7 +191,7 @@ export function createMock() {
     update_status: () => ({ state: "idle" }),
     // Plays through a fake update so the update card can be worked on in the browser.
     check_update: () => {
-      const v = "0.5.0";
+      const v = "0.5.1";
       updateListener({ state: "checking" });
       later(700, () => updateListener({ state: "downloading", version: v, percent: 40 }));
       later(1400, () => updateListener({ state: "ready", version: v, notes: "- Avatare im Channel-Baum\n- Push-to-Talk mit Maustasten" }));
@@ -222,6 +222,8 @@ export function createMock() {
     },
     bookmark_password: ({ id }) => passwords.get(id) ?? (id === "a" ? "geheim" : null),
     set_bookmark_password: ({ id, password }) => { if (password) passwords.set(id, password); else passwords.delete(id); },
+    channel_password: ({ key }) => passwords.get(`channel:${key}`) ?? null,
+    set_channel_password: ({ key, password }) => { passwords.set(`channel:${key}`, password); },
   };
 
   return {
@@ -229,7 +231,8 @@ export function createMock() {
     invoke: async (name, args = {}) => {
       const fn = commands[name];
       if (!fn) throw `Unbekannter Befehl: ${name}`;
-      return fn(args);
+      // Like the real backend: a command without a result answers `null`.
+      return (await fn(args)) ?? null;
     },
     listen: async (cb) => { listener = cb; },
     listenUpdate: async (cb) => { updateListener = cb; },

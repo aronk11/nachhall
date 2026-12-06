@@ -180,7 +180,12 @@ fn save_config(app: AppHandle, state: State<AppState>, config: AppConfig) -> Res
 	let previous = std::mem::replace(&mut *lock(&state.config), config.clone());
 	// Passwords of deleted bookmarks go, too.
 	for old in previous.bookmarks.iter().filter(|o| !config.bookmarks.iter().any(|b| b.id == o.id)) {
-		secrets::delete(&old.id);
+		secrets::delete(secrets::Kind::Bookmark, &old.id);
+	}
+	// The same goes for channel passwords the interface no longer lists.
+	let channels = &config.ui.channel_passwords;
+	for old in previous.ui.channel_passwords.iter().filter(|o| !channels.contains(o)) {
+		secrets::delete(secrets::Kind::Channel, old);
 	}
 	// Not being connected is fine here; the devices are used on the next connect.
 	let _ = state.send(devices);
@@ -393,17 +398,30 @@ fn open_link(app: AppHandle, url: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn bookmark_password(id: String) -> Option<String> { secrets::get(&id) }
+fn bookmark_password(id: String) -> Option<String> { secrets::get(secrets::Kind::Bookmark, &id) }
 
 #[tauri::command]
 fn set_bookmark_password(id: String, password: Option<String>) -> Result<(), String> {
 	match password.filter(|p| !p.is_empty()) {
-		Some(p) => secrets::set(&id, &p),
+		Some(p) => secrets::set(secrets::Kind::Bookmark, &id, &p),
 		None => {
-			secrets::delete(&id);
+			secrets::delete(secrets::Kind::Bookmark, &id);
 			Ok(())
 		}
 	}
+}
+
+/// The stored password of a channel. `key` is `address|channel path`; the
+/// interface keeps the list of keys in the config and removes entries there.
+#[tauri::command]
+fn channel_password(key: String) -> Option<String> { secrets::get(secrets::Kind::Channel, &key) }
+
+#[tauri::command]
+fn set_channel_password(key: String, password: String) -> Result<(), String> {
+	if password.is_empty() {
+		return Err("Ein leeres Passwort lässt sich nicht speichern.".into());
+	}
+	secrets::set(secrets::Kind::Channel, &key, &password)
 }
 
 /// The identity Nachhall connects with, as far as others can see it.
@@ -599,6 +617,8 @@ fn main() {
 			open_link,
 			bookmark_password,
 			set_bookmark_password,
+			channel_password,
+			set_channel_password,
 			current_identity,
 			teamspeak_identities,
 			import_identity,

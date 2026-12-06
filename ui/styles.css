@@ -229,6 +229,7 @@ h1, h2, h3 { font-family: var(--display); font-stretch: var(--display-stretch); 
 textarea.input.area { height: auto; min-height: 64px; padding: 9px 11px; resize: vertical; font: 12px/1.45 var(--mono); }
 
 .check { display: flex; align-items: center; gap: 9px; color: var(--dim); margin: 2px 0 20px; cursor: pointer; }
+.check.in-modal { margin: -2px 0 4px; }
 .check input { appearance: none; -webkit-appearance: none; width: 17px; height: 17px; margin: 0; border-radius: min(var(--r-s), 5px); border: 1px solid var(--line-strong); background: var(--sunk); display: grid; place-items: center; cursor: pointer; }
 .check input:checked { background: var(--accent); border-color: var(--accent); }
 .check input:checked::after { content: ""; width: 8px; height: 4px; border: 2px solid var(--accent-ink); border-top: 0; border-right: 0; transform: translateY(-1px) rotate(-45deg); }

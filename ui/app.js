@@ -276,6 +276,9 @@ async function connect({ address, nickname, password = "", channel = null, chann
   state.form.address = address;
   renderConnect();
 
+  // Straight into a channel with a remembered password.
+  if (channel && !channelPassword) channelPassword = await storedChannelPassword(channelKey(address, channel));
+
   let session;
   try {
     session = await backend.invoke("connect", {
@@ -384,7 +387,7 @@ function onEngine({ session, event }) {
     case "chat": return onChat(event);
     case "activity": return onActivity(event);
     case "stats": return onStats(event);
-    case "error": return toast(humanizeError(event.message).text, "error");
+    case "error": return joinRefused(event.message) ? undefined : toast(humanizeError(event.message).text, "error");
   }
 }
 
@@ -427,6 +430,7 @@ function onStatus({ state: next, detail }) {
 
 function onSnapshot(snap) {
   state.snap = snap;
+  joinSucceeded(snap);
   const own = me();
   if (own) {
     state.micMuted = own.inputMuted;
@@ -1097,11 +1101,13 @@ function openChannelMenu(channelId, anchor, at) {
   const ch = channelById(channelId);
   if (!ch || ch.spacer) return;
   const current = ch.id === state.snap.ownChannelId;
+  const remembered = ch.hasPassword && state.target && hasChannelPassword(channelKey(state.target.address, channelPath(ch.id)));
   $("menu-root").innerHTML = `
     <div class="menu" role="menu">
       <div class="menu-head">${icon(ch.hasPassword ? "lock" : "channel")}<div><b>${esc(ch.name)}</b><span>${esc(ch.topic ?? (current ? "Hier bist du" : ""))}</span></div></div>
       ${current ? "" : `<button class="menu-item" role="menuitem" data-action="channel" data-id="${ch.id}">${icon("enter")} Beitreten</button>`}
       <button class="menu-item" role="menuitem" data-action="menu-invite" data-id="${ch.id}">${icon("link")} Einladungslink kopieren</button>
+      ${remembered ? `<button class="menu-item" role="menuitem" data-action="menu-forget-password" data-id="${ch.id}">${icon("lock")} Gespeichertes Passwort vergessen</button>` : ""}
     </div>`;
   placeMenu(anchor, at);
 }
@@ -1119,8 +1125,12 @@ function closeModal() {
   $("modal-root").innerHTML = "";
 }
 
-/** Asks for one line of text. Resolves to the text, or `null` if cancelled. */
-function prompt({ title, text = "", label, value = "", type = "text", confirm = "OK", maxLength = 100, optional = false }) {
+/**
+ * Asks for one line of text. Resolves to the text, or `null` if cancelled.
+ * With `check` (the label of a checkbox, ticked to begin with) it resolves to
+ * `{ value, checked }` instead.
+ */
+function prompt({ title, text = "", label, value = "", type = "text", confirm = "OK", maxLength = 100, optional = false, check = null }) {
   return new Promise((resolve) => {
     closeModal();
     $("modal-root").innerHTML = `
@@ -1130,6 +1140,7 @@ function prompt({ title, text = "", label, value = "", type = "text", confirm = 
           <div class="modal-body">
             ${text ? `<p>${esc(text)}</p>` : ""}
             <label class="field"><span>${esc(label)}</span><input class="input" name="value" type="${type}" value="${esc(value)}" maxlength="${maxLength}" autocomplete="off"></label>
+            ${check ? `<label class="check in-modal"><input type="checkbox" name="check" checked> ${esc(check)}</label>` : ""}
           </div>
           <div class="modal-foot"><button type="button" class="btn" data-action="modal-close">Abbrechen</button><button type="submit" class="btn primary">${esc(confirm)}</button></div>
         </form>
@@ -1141,7 +1152,7 @@ function prompt({ title, text = "", label, value = "", type = "text", confirm = 
       e.preventDefault();
       const v = form.value.value;
       if (!optional && !v.trim()) return form.value.focus();
-      finish(v);
+      finish(check ? { value: v, checked: form.check.checked } : v);
       closeModal();
     });
     modalCleanup = () => finish(null);
@@ -1175,16 +1186,90 @@ function confirmDialog({ title, text, confirm = "OK", danger = false }) {
   });
 }
 
-async function joinChannel(id) {
+// ── Channel passwords ──────────────────────────────────────
+//
+// A remembered channel password sits in the system's credential store, like
+// the server passwords of bookmarks. The config only lists which channels
+// have one, as `address|channel path`, so the interface knows without asking.
+
+const channelKey = (address, path) => `${String(address).trim().toLowerCase()}|${path}`;
+const hasChannelPassword = (key) => Boolean(state.config?.ui.channelPasswords?.includes(key));
+
+/** The remembered password for a channel, or `null`. */
+async function storedChannelPassword(key) {
+  if (!hasChannelPassword(key)) return null;
+  try {
+    return (await backend.invoke("channel_password", { key })) || null;
+  } catch {
+    return null;
+  }
+}
+
+async function rememberChannelPassword(key, password) {
+  if ((await call("set_channel_password", { key, password })) === undefined) return;
+  if (!hasChannelPassword(key)) await updateConfig((config) => { config.ui.channelPasswords = [...(config.ui.channelPasswords ?? []), key]; });
+}
+
+/** Dropping the name from the config also removes the password from the store. */
+async function forgetChannelPassword(key) {
+  if (!hasChannelPassword(key)) return;
+  await updateConfig((config) => { config.ui.channelPasswords = (config.ui.channelPasswords ?? []).filter((k) => k !== key); });
+}
+
+/** The join that is under way, until the server says how it went. */
+let pendingJoin = null;
+
+async function joinChannel(id, { wrong = false } = {}) {
   closeMenu();
   const ch = channelById(id);
-  if (!ch || id === state.snap.ownChannelId) return;
+  if (!ch || !state.target || id === state.snap.ownChannelId) return;
+  const key = channelKey(state.target.address, channelPath(id));
   let password = null;
+  let remember = false;
+  let fromStore = false;
   if (ch.hasPassword) {
-    password = await prompt({ title: ch.name, text: "Dieser Channel ist mit einem Passwort geschützt.", label: "Passwort", type: "password", confirm: "Beitreten" });
-    if (password === null) return;
+    const stored = wrong ? null : await storedChannelPassword(key);
+    if (stored) {
+      password = stored;
+      fromStore = true;
+    } else {
+      const answer = await prompt({
+        title: ch.name,
+        text: wrong ? "Das gespeicherte Passwort stimmt nicht mehr. Gib bitte das neue ein." : "Dieser Channel ist mit einem Passwort geschützt.",
+        label: "Passwort",
+        type: "password",
+        confirm: "Beitreten",
+        check: "Passwort merken",
+      });
+      if (answer === null) return;
+      password = answer.value;
+      remember = answer.checked;
+    }
   }
+  pendingJoin = ch.hasPassword ? { id, key, password, remember, fromStore, at: Date.now() } : null;
   await call("join_channel", { channelId: id, password });
+}
+
+/** We arrived: a password that worked may now be kept. */
+function joinSucceeded(snap) {
+  const join = pendingJoin;
+  if (!join || snap.ownChannelId !== join.id) return;
+  pendingJoin = null;
+  if (join.remember) rememberChannelPassword(join.key, join.password);
+}
+
+/**
+ * The server refused a join because of the password. If that password came
+ * from the store it is outdated: forget it and ask. Returns whether the error
+ * is dealt with, so it is not shown a second time.
+ */
+function joinRefused(message) {
+  const join = pendingJoin;
+  if (!join || Date.now() - join.at > 15000 || !/password/i.test(String(message))) return false;
+  pendingJoin = null;
+  if (!join.fromStore) return false;
+  forgetChannelPassword(join.key).then(() => joinChannel(join.id, { wrong: true }));
+  return true;
 }
 
 async function rename() {
@@ -2002,6 +2087,13 @@ const actions = {
   "menu-invite": (el) => {
     closeMenu();
     copyInvite(Number(el.dataset.id));
+  },
+  "menu-forget-password": async (el) => {
+    closeMenu();
+    const id = Number(el.dataset.id);
+    if (!state.target || !channelById(id)) return;
+    await forgetChannelPassword(channelKey(state.target.address, channelPath(id)));
+    toast(`Das Passwort für „${channelById(id).name}“ ist vergessen.`);
   },
   bookmark: (el) => {
     const b = state.config.bookmarks.find((x) => x.id === el.dataset.id);

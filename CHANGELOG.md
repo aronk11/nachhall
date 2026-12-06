@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.1
+
+- Channel-Passwörter lassen sich merken: Beim Beitreten gibt es das Häkchen „Passwort merken“,
+  danach kommst du ohne Nachfrage hinein, auch beim automatischen Verbinden zurück in den Channel
+- Die Passwörter liegen im Anmeldespeicher des Systems, nicht in der Einstellungsdatei
+- Stimmt ein gemerktes Passwort nicht mehr, fragt Nachhall neu; über das Kontextmenü des Channels
+  lässt es sich auch von Hand vergessen
+
 ## 0.5.0
 
 - Neu: Overlay im Spiel. Ein kleines Feld in einer Bildschirmecke zeigt, wer in deinem Channel ist,
