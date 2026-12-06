@@ -11,7 +11,7 @@ tsproto-packets = { git = "https://github.com/ReSpeak/tsclientlib", rev = "ee3bc
 audiopus = "0.3.0-rc.0"
 cpal = "0.18"
 nnnoiseless = { version = "0.5", default-features = false }
-tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros", "io-util", "net"] }
 futures = "0.3"
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"

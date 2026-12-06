@@ -17,7 +17,7 @@ use nachhall_core::audio::capture::{Capture, CaptureMsg};
 use nachhall_core::audio::playback::Playback;
 use nachhall_core::teamspeak;
 use nachhall_core::{
-	AudioSettings, ChatTarget, Command, ConnState, ConnectConfig, DeviceList, Session, TransmitMode,
+	AssetKind, AudioSettings, ChatTarget, Command, ConnState, ConnectConfig, DeviceList, Session, TransmitMode,
 	UiEvent,
 };
 use serde::Serialize;
@@ -34,6 +34,8 @@ struct AppState {
 	generation: AtomicU64,
 	config: Mutex<AppConfig>,
 	dir: PathBuf,
+	/// Avatars and icons fetched from servers.
+	cache: PathBuf,
 	custom_frame: bool,
 	hotkeys: Hotkeys,
 	/// Set while the settings show a live microphone level without a connection.
@@ -234,6 +236,7 @@ fn connect(app: AppHandle, state: State<AppState>, mut config: ConnectConfig) ->
 	}
 	config::validate_nickname(&config.nickname)?;
 	config.identity_path = state.dir.join("identity.json");
+	config.cache_dir = Some(state.cache.clone());
 	{
 		let app_config = lock(&state.config);
 		config.input_device = app_config.audio.input_device.clone();
@@ -456,6 +459,20 @@ fn set_tray_status(state: State<AppState>, text: String) {
 	}
 }
 
+/// An avatar or icon that was fetched from a server, as a `data:` URL the
+/// interface can show right away. `None` while it is not there (yet).
+#[tauri::command]
+async fn asset(app: AppHandle, kind: AssetKind, key: String) -> Option<String> {
+	tauri::async_runtime::spawn_blocking(move || {
+		use base64::Engine as _;
+		let (mime, data) = nachhall_core::assets::read(&app.state::<AppState>().cache, kind, &key)?;
+		Some(format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(data)))
+	})
+	.await
+	.ok()
+	.flatten()
+}
+
 /// Opens a web link from the chat in the default browser.
 #[tauri::command]
 fn open_link(app: AppHandle, url: String) -> Result<(), String> {
@@ -601,6 +618,7 @@ fn main() {
 		)
 		.setup(|app| {
 			let dir = app.path().app_config_dir()?;
+			let cache = app.path().app_cache_dir().unwrap_or_else(|_| dir.join("cache")).join("assets");
 			let config = AppConfig::load(&dir.join("config.json"));
 			let settings = Arc::new(AudioSettings::default());
 			config.audio.apply(&settings);
@@ -630,6 +648,7 @@ fn main() {
 				generation: AtomicU64::new(0),
 				config: Mutex::new(config),
 				dir,
+				cache,
 				custom_frame,
 				hotkeys,
 				mic_test: Mutex::new(None),
@@ -700,6 +719,7 @@ fn main() {
 			stop_mic_test,
 			set_loopback,
 			set_tray_status,
+			asset,
 			open_link,
 			bookmark_password,
 			set_bookmark_password,

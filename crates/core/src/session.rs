@@ -5,6 +5,7 @@
 //! thread with a single-threaded runtime; the outside talks to it through
 //! [`Command`]s and hears back through [`UiEvent`]s.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -18,12 +19,14 @@ use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tokio::time::{Instant, MissedTickBehavior};
 use tracing::{debug, warn};
 use tsclientlib::events::{Event, PropertyId, PropertyValue};
+use tsclientlib::messages::c2s;
 use tsclientlib::prelude::*;
 use tsclientlib::{
-	data, AudioEvent, ChannelId, ClientId, ClientType, Connection, DisconnectOptions, MaxClients,
-	MessageTarget, StreamItem,
+	data, AudioEvent, ChannelId, ClientId, ClientType, Connection, DisconnectOptions, FiletransferHandle,
+	GroupNamingMode, GroupType, MaxClients, MessageTarget, StreamItem,
 };
 
+use crate::assets::{self, AssetKind};
 use crate::audio::capture::{Capture, CaptureMsg};
 use crate::audio::playback::{Playback, PlaybackMsg, LOOPBACK};
 use crate::audio::AudioSettings;
@@ -56,6 +59,9 @@ pub struct ConnectConfig {
 	/// Where the identity is stored. Filled in by the application.
 	#[serde(skip)]
 	pub identity_path: PathBuf,
+	/// Where avatars and icons are kept. Without it none are fetched.
+	#[serde(skip)]
+	pub cache_dir: Option<PathBuf>,
 	#[serde(default)]
 	pub input_device: Option<String>,
 	#[serde(default)]
@@ -147,6 +153,15 @@ struct Runner {
 	ticks: u32,
 	/// Counts the packets played back to ourselves while testing the microphone.
 	loopback_packets: u16,
+
+	/// Avatars and icons on their way from the server.
+	assets: assets::Queue,
+	/// Reports a finished download: what it was and whether it is usable.
+	assets_tx: UnboundedSender<(assets::Wanted, bool)>,
+	/// Requests for a picture the server has not answered yet, by the number
+	/// of the command, and the transfer each one is for.
+	asset_requests: HashMap<u16, FiletransferHandle>,
+	next_transfer: u16,
 }
 
 async fn run(
@@ -174,6 +189,8 @@ async fn run(
 
 	let (capture_tx, mut capture_rx) = mpsc::unbounded_channel();
 	let (playback_tx, mut playback_rx) = mpsc::unbounded_channel();
+	let (assets_tx, mut assets_rx) = mpsc::unbounded_channel();
+	let assets = assets::Queue::new(config.cache_dir.clone());
 	let mut runner = Runner {
 		con,
 		config,
@@ -194,6 +211,10 @@ async fn run(
 		transmitting: false,
 		ticks: 0,
 		loopback_packets: 0,
+		assets,
+		assets_tx,
+		asset_requests: HashMap::new(),
+		next_transfer: 0,
 	};
 	runner.open_playback();
 	runner.open_capture();
@@ -215,6 +236,7 @@ async fn run(
 			},
 			Some(msg) = capture_rx.recv() => runner.on_capture(msg),
 			Some(msg) = playback_rx.recv() => runner.on_playback(msg),
+			Some((wanted, usable)) = assets_rx.recv() => runner.on_asset(wanted, usable),
 			_ = tick.tick() => runner.on_tick(),
 		}
 	}
@@ -291,9 +313,25 @@ impl Runner {
 					self.emit(UiEvent::Talking { client_id: id.0, talking: true });
 				}
 			}
+			StreamItem::FileDownload(handle, download) => {
+				let (Some(wanted), Some(dir)) = (self.assets.answered(handle, true), self.assets.dir()) else { return };
+				let (dir, tx) = (dir.to_path_buf(), self.assets_tx.clone());
+				tokio::spawn(async move {
+					let usable = assets::store(dir, wanted.clone(), download.size, download.stream).await;
+					let _ = tx.send((wanted, usable));
+				});
+			}
+			StreamItem::FiletransferFailed(handle, error) => {
+				if let Some(wanted) = self.assets.answered(handle, false) {
+					debug!(%error, file = %wanted.remote, "The server did not hand out a picture");
+					self.fetch_assets();
+				}
+			}
 			StreamItem::DisconnectedTemporarily(reason) => {
 				self.connected = false;
 				self.announce = false;
+				self.assets.reset();
+				self.asset_requests.clear();
 				self.set_transmitting(false);
 				self.playback.reset();
 				self.emit(UiEvent::Status {
@@ -301,7 +339,17 @@ impl Runner {
 					detail: Some(format!("{reason:?}")),
 				});
 			}
-			StreamItem::MessageResult(_, Err(e)) => self.error(e.to_string()),
+			StreamItem::MessageResult(handle, result) => {
+				if let Some(transfer) = self.asset_requests.remove(&handle.0) {
+					// A picture the server does not hand out is not worth a message.
+					if let (Err(error), Some(wanted)) = (&result, self.assets.answered(transfer, false)) {
+						debug!(%error, file = %wanted.remote, "The server refused a picture");
+						self.fetch_assets();
+					}
+				} else if let Err(e) = result {
+					self.error(e.to_string());
+				}
+			}
 			StreamItem::IdentityLevelIncreasing(level) => {
 				self.emit(UiEvent::Status {
 					state: ConnState::Connecting,
@@ -506,6 +554,62 @@ impl Runner {
 		}
 	}
 
+	/// A picture finished downloading (or failed on the way).
+	fn on_asset(&mut self, wanted: assets::Wanted, usable: bool) {
+		self.assets.read_done();
+		if usable {
+			self.emit(UiEvent::Asset { kind: wanted.kind, key: wanted.key });
+		}
+		self.fetch_assets();
+	}
+
+	/// Queues every avatar and icon in sight that is not on disk yet.
+	fn want_assets(&mut self) {
+		let Ok(state) = self.con.get_state() else { return };
+		let assets = &mut self.assets;
+		let mut icon = |id: u32| {
+			if id >= assets::FIRST_CUSTOM_ICON {
+				assets.want(AssetKind::Icon, &id.to_string(), || format!("/icon_{id}"));
+			}
+		};
+		icon(state.server.icon.0);
+		state.server_groups.values().for_each(|g| icon(g.icon.0));
+		state.channel_groups.values().for_each(|g| icon(g.icon.0));
+		state.channels.values().for_each(|c| icon(c.icon.map_or(0, |i| i.0)));
+		state.clients.values().for_each(|c| icon(c.icon.0));
+		for c in state.clients.values() {
+			if let (false, Some(uid)) = (c.avatar_hash.is_empty(), &c.uid) {
+				assets.want(AssetKind::Avatar, &c.avatar_hash, || format!("/avatar_{}", uid.as_avatar()));
+			}
+		}
+	}
+
+	/// Starts as many of the queued downloads as may run at once.
+	fn fetch_assets(&mut self) {
+		while let Some(wanted) = self.assets.next() {
+			// Asked for by hand: the library's own function keeps the answer to the
+			// request to itself, and a refusal has to free the place in the queue
+			// without being shown as an error.
+			let transfer = FiletransferHandle(self.next_transfer);
+			self.next_transfer = self.next_transfer.wrapping_add(1);
+			let request = c2s::OutInitDownloadMessage::new(&mut std::iter::once(c2s::OutInitDownloadPart {
+				client_filetransfer_id: transfer.0,
+				name: wanted.remote.as_str().into(),
+				channel_id: ChannelId(0),
+				channel_password: "".into(),
+				seek_position: 0,
+				protocol: 1,
+			}));
+			match request.send_with_result(&mut self.con) {
+				Ok(handle) => {
+					self.asset_requests.insert(handle.0, transfer);
+					self.assets.started(transfer, wanted);
+				}
+				Err(error) => debug!(%error, file = %wanted.remote, "Could not ask for a picture"),
+			}
+		}
+	}
+
 	fn on_playback(&mut self, msg: PlaybackMsg) {
 		match msg {
 			// Our own voice from the microphone test is nobody on the server.
@@ -537,6 +641,8 @@ impl Runner {
 		self.mic_level = 0.0;
 
 		if self.dirty && self.connected {
+			self.want_assets();
+			self.fetch_assets();
 			if let Ok(state) = self.con.get_state() {
 				let snapshot = snapshot(state, &self.playback);
 				self.emit(UiEvent::Snapshot(Box::new(snapshot)));
@@ -582,6 +688,7 @@ fn snapshot(state: &data::Connection, playback: &Playback) -> Snapshot {
 				},
 				needed_talk_power: c.needed_talk_power.unwrap_or(0),
 				subscribed: c.subscribed,
+				icon: c.icon.map_or(0, |i| i.0),
 			})
 		})
 		.collect();
@@ -613,7 +720,18 @@ fn snapshot(state: &data::Connection, playback: &Playback) -> Snapshot {
 				is_query: matches!(c.client_type, ClientType::Query { .. }),
 				talk_power: c.talk_power,
 				country: c.country_code.clone(),
-				server_groups: groups.into_iter().map(|g| g.name.clone()).collect(),
+				db_id: c.database_id.0,
+				server_groups: groups.iter().map(|g| g.name.clone()).collect(),
+				server_group_ids: {
+					let mut ids: Vec<_> = c.server_groups.iter().collect();
+					ids.sort_by_key(|id| (state.server_groups.get(id).map_or(0, |g| g.sort_id), id.0));
+					ids.into_iter().map(|id| id.0).collect()
+				},
+				channel_group: c.channel_group.0,
+				avatar: Some(c.avatar_hash.to_ascii_lowercase()).filter(|h| !h.is_empty()),
+				icon: c.icon.0,
+				badges: assets::parse_badges(&c.badges),
+				description: c.description.clone(),
 				volume: playback.client_volume(c.id),
 			}
 		})
@@ -634,10 +752,57 @@ fn snapshot(state: &data::Connection, playback: &Playback) -> Snapshot {
 			platform: state.server.platform.clone(),
 			version: state.server.version.clone(),
 			max_clients: state.server.max_clients,
+			icon: state.server.icon.0,
+			default_server_group: state.server.default_server_group.0,
+			default_channel_group: state.server.default_channel_group.0,
 		},
 		own_client_id: state.own_client.0,
 		own_channel_id,
 		channels,
 		clients,
+		server_groups: {
+			let mut groups: Vec<_> = state.server_groups.values().collect();
+			groups.sort_by_key(|g| (g.sort_id, g.id.0));
+			groups
+				.into_iter()
+				.map(|g| GroupInfo {
+					id: g.id.0,
+					name: g.name.clone(),
+					icon: g.icon.0,
+					sort_id: g.sort_id,
+					name_mode: name_mode(&g.naming_mode),
+					regular: matches!(g.group_type, GroupType::Regular),
+					needed_modify_power: g.needed_modify_power,
+					needed_member_add_power: g.needed_member_add_power,
+					needed_member_remove_power: g.needed_member_remove_power.unwrap_or(0),
+				})
+				.collect()
+		},
+		channel_groups: {
+			let mut groups: Vec<_> = state.channel_groups.values().collect();
+			groups.sort_by_key(|g| (g.sort_id, g.id.0));
+			groups
+				.into_iter()
+				.map(|g| GroupInfo {
+					id: g.id.0,
+					name: g.name.clone(),
+					icon: g.icon.0,
+					sort_id: g.sort_id,
+					name_mode: name_mode(&g.naming_mode),
+					regular: matches!(g.group_type, GroupType::Regular),
+					needed_modify_power: g.needed_modify_power,
+					needed_member_add_power: g.needed_member_add_power,
+					needed_member_remove_power: g.needed_member_remove_power.unwrap_or(0),
+				})
+				.collect()
+		},
+	}
+}
+
+fn name_mode(mode: &GroupNamingMode) -> NameMode {
+	match mode {
+		GroupNamingMode::Before => NameMode::Before,
+		GroupNamingMode::After => NameMode::After,
+		GroupNamingMode::None => NameMode::None,
 	}
 }

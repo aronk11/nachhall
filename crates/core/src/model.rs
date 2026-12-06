@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::assets::AssetKind;
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ServerInfo {
@@ -10,6 +12,37 @@ pub struct ServerInfo {
 	pub platform: String,
 	pub version: String,
 	pub max_clients: u16,
+	/// The server's own icon, 0 for none.
+	pub icon: u32,
+	/// The groups everybody is in without being told so.
+	pub default_server_group: u64,
+	pub default_channel_group: u64,
+}
+
+/// Where a group shows its name next to its members' names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NameMode {
+	None,
+	Before,
+	After,
+}
+
+/// A server group ("rank") or channel group.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroupInfo {
+	pub id: u64,
+	pub name: String,
+	/// 0 for none; below 1000 one of TeamSpeak's built-in icons.
+	pub icon: u32,
+	pub sort_id: i32,
+	pub name_mode: NameMode,
+	/// `false` for templates and query groups, which nobody here is a member of.
+	pub regular: bool,
+	pub needed_modify_power: i32,
+	pub needed_member_add_power: i32,
+	pub needed_member_remove_power: i32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -48,6 +81,7 @@ pub struct ChannelInfo {
 	pub max_clients: Option<u16>,
 	pub needed_talk_power: i32,
 	pub subscribed: bool,
+	pub icon: u32,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -69,7 +103,19 @@ pub struct ClientInfo {
 	pub is_query: bool,
 	pub talk_power: i32,
 	pub country: String,
+	/// Id in the server's database; permissions and group memberships hang on it.
+	pub db_id: u64,
+	/// The names of the server groups, without the one everybody is in.
 	pub server_groups: Vec<String>,
+	/// All server groups by id, in display order.
+	pub server_group_ids: Vec<u64>,
+	pub channel_group: u64,
+	/// Hash of the avatar picture, if the client has one.
+	pub avatar: Option<String>,
+	pub icon: u32,
+	/// Ids of the TeamSpeak badges the client wears.
+	pub badges: Vec<String>,
+	pub description: String,
 	/// Local playback volume for this client, 1.0 = unchanged, 0.0 = locally muted.
 	pub volume: f32,
 }
@@ -83,6 +129,9 @@ pub struct Snapshot {
 	/// Channels in display order (depth-first, siblings in server order).
 	pub channels: Vec<ChannelInfo>,
 	pub clients: Vec<ClientInfo>,
+	/// In display order.
+	pub server_groups: Vec<GroupInfo>,
+	pub channel_groups: Vec<GroupInfo>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -138,5 +187,7 @@ pub enum UiEvent {
 	Chat(ChatMessage),
 	Activity { kind: ActivityKind, client_id: u16, name: String, detail: Option<String> },
 	Stats { ping_ms: f32, packet_loss: f32 },
+	/// An avatar or icon arrived and can be shown now.
+	Asset { kind: AssetKind, key: String },
 	Error { message: String },
 }

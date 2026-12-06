@@ -15,11 +15,38 @@ const CHANNELS = [
   { id: 10, parent: 0, name: "AFK" },
 ];
 
+// Server groups ("ranks") and channel groups of the made-up server. Icons
+// below 1000 are TeamSpeak's built-in ones, the others come as pictures.
+const SERVER_GROUPS = [
+  { id: 6, name: "Admin", icon: 300, sortId: 10 },
+  { id: 7, name: "Stammgast", icon: 4001, sortId: 20 },
+  { id: 9, name: "Bot", icon: 4002, sortId: 30, nameMode: "before" },
+  { id: 8, name: "Gast", icon: 0, sortId: 90 },
+];
+const CHANNEL_GROUPS = [
+  { id: 5, name: "Channel-Admin", icon: 100, sortId: 10 },
+  { id: 8, name: "Gast", icon: 0, sortId: 90 },
+];
+const group = (g) => ({
+  id: g.id, name: g.name, icon: g.icon, sortId: g.sortId, nameMode: g.nameMode ?? "none", regular: true,
+  neededModifyPower: 75, neededMemberAddPower: 50, neededMemberRemovePower: 50,
+});
+
+/** A small made-up picture, the way the backend hands over avatars and icons. */
+function fakePicture(kind, key) {
+  const n = [...String(key)].reduce((sum, ch) => sum + ch.charCodeAt(0), 0);
+  const hue = (n * 47) % 360;
+  const svg = kind === "avatar"
+    ? `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" fill="hsl(${hue} 45% 32%)"/><circle cx="32" cy="25" r="12" fill="hsl(${hue} 60% 78%)"/><path d="M8 64a24 24 0 0 1 48 0z" fill="hsl(${hue} 60% 78%)"/></svg>`
+    : `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M8 1l2 4.6 5 .5-3.800 3.300 1.200 4.900L8 11.700l-4.400 2.600 1.200-4.900L1 6.100l5-.5z" fill="hsl(${hue} 80% 60%)"/></svg>`;
+  return `data:image/svg+xml;base64,${btoa(svg)}`;
+}
+
 const PEOPLE = [
-  { id: 11, name: "Mara", channel: 3, groups: ["Admin"] },
-  { id: 12, name: "Tobi", channel: 3, groups: ["Stammgast"] },
+  { id: 11, name: "Mara", channel: 3, groups: ["Admin"], avatar: "0a1b2c3d4e5f60718293a4b5c6d7e8f9", channelGroup: 5 },
+  { id: 12, name: "Tobi", channel: 3, groups: ["Stammgast"], avatar: "ffeeddccbbaa99887766554433221100" },
   { id: 13, name: "Jonas K.", channel: 3, inputMuted: true },
-  { id: 14, name: "Lea", channel: 3, groups: ["Stammgast"] },
+  { id: 14, name: "Lea", channel: 3, groups: ["Stammgast"], badges: ["4b27be5a-b92a-4b30-8b2d-14b59653f427", "2bf80270-8efe-46dc-a472-3280a0479145"], description: "Baut die Farmen. Fragen zu Redstone gern an mich." },
   { id: 15, name: "Henrik", channel: 4 },
   { id: 16, name: "Paula", channel: 4, isRecording: true },
   { id: 17, name: "Kiki", channel: 6, outputMuted: true, inputMuted: true },
@@ -76,13 +103,18 @@ export function createMock() {
     const me = clients.find((c) => c.id === OWN);
     return {
       type: "snapshot",
-      server: { name: "Feierabend", welcomeMessage: "Willkommen.", platform: "Linux", version: "3.13.7", maxClients: 32 },
+      server: {
+        name: "Feierabend", welcomeMessage: "Willkommen.", platform: "Linux", version: "3.13.7", maxClients: 32,
+        icon: 4003, defaultServerGroup: 8, defaultChannelGroup: 8,
+      },
+      serverGroups: SERVER_GROUPS.map(group),
+      channelGroups: CHANNEL_GROUPS.map(group),
       ownClientId: OWN,
       ownChannelId: me.channel,
       channels: CHANNELS.map((c) => ({
         id: c.id, parent: c.parent, depth: depth(c), name: c.name, spacer: c.spacer ?? null,
         topic: c.topic ?? null, hasPassword: !!c.hasPassword, isDefault: !!c.isDefault,
-        maxClients: c.maxClients ?? null, neededTalkPower: 0, subscribed: true,
+        maxClients: c.maxClients ?? null, neededTalkPower: 0, subscribed: true, icon: c.id === 9 ? 4004 : 0,
       })),
       clients: clients.map((c) => ({
         id: c.id, uid: `mock${String(c.id).padStart(4, "0")}AAAAAAAAAAAAAAAAAAA=`, channel: c.channel, name: c.name,
@@ -91,6 +123,10 @@ export function createMock() {
         away: c.away ?? null, isRecording: !!c.isRecording,
         isPrioritySpeaker: false, isChannelCommander: false, isQuery: false,
         talkPower: 0, country: "DE", serverGroups: c.groups ?? [],
+        dbId: c.id + 100,
+        serverGroupIds: [...(c.groups ?? []).map((name) => SERVER_GROUPS.find((g) => g.name === name).id), 8],
+        channelGroup: c.channelGroup ?? 8,
+        avatar: c.avatar ?? null, icon: 0, badges: c.badges ?? [], description: c.description ?? "",
         volume: volumes.get(c.id) ?? 1,
       })),
     };
@@ -142,8 +178,10 @@ export function createMock() {
   };
 
   const commands = {
-    platform: () => ({ os: "browser", customFrame: true, version: "0.6.0", hookHotkeys: false, overlay: true, tray: true }),
+    platform: () => ({ os: "browser", customFrame: true, version: "0.7.0", hookHotkeys: false, overlay: true, tray: true }),
     set_loopback: () => {},
+    // Pictures take a moment, like a download would.
+    asset: ({ kind, key }) => new Promise((resolve) => setTimeout(() => resolve(fakePicture(kind, key)), 300)),
     set_tray_status: () => {},
     // There is no second window in a browser; `overlay.html` has its own demo.
     sync_overlay: () => {},
@@ -193,7 +231,7 @@ export function createMock() {
     update_status: () => ({ state: "idle" }),
     // Plays through a fake update so the update card can be worked on in the browser.
     check_update: () => {
-      const v = "0.6.0";
+      const v = "0.7.0";
       updateListener({ state: "checking" });
       later(700, () => updateListener({ state: "downloading", version: v, percent: 40 }));
       later(1400, () => updateListener({ state: "ready", version: v, notes: "- Avatare im Channel-Baum\n- Push-to-Talk mit Maustasten" }));

@@ -286,6 +286,23 @@ a.link:hover { text-decoration-color: currentColor; }
   position: relative;
 }
 
+/* A picture instead of initials. */
+.avatar.pic { background: none; }
+.avatar.pic img { width: 100%; height: 100%; object-fit: cover; border-radius: inherit; display: block; }
+
+/* Ranks: the icons of someone's groups, their own icon and their badges. */
+.ranks { display: flex; align-items: center; gap: 3px; flex: none; }
+.rank { width: 15px; height: 15px; flex: none; object-fit: contain; }
+svg.rank { color: oklch(0.72 0.13 var(--h, 60)); stroke-width: 2; }
+.tag { font-size: 0.84em; font-weight: 500; color: var(--faint); margin-right: 5px; }
+.name .tag:last-child { margin: 0 0 0 5px; }
+.tag::before { content: "["; }
+.tag::after { content: "]"; }
+.server-name .rank { width: 16px; height: 16px; display: inline-block; vertical-align: -2px; margin-right: 7px; }
+.tile .sub-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.tile .sub .ranks { margin-left: auto; padding-left: 6px; }
+.tile .sub .rank { width: 15px; height: 15px; }
+
 /* The level meter: a row of segments, like the LED chain on a mixing desk. */
 .meter { height: 6px; margin: 11px 0 10px; position: relative; --seg: repeating-linear-gradient(90deg, #000 0 3px, transparent 3px 5px); }
 .meter::before, .meter i { content: ""; position: absolute; left: 0; top: 0; bottom: 0; -webkit-mask-image: var(--seg); mask-image: var(--seg); }
@@ -595,6 +612,30 @@ input[type="range"]::-moz-range-thumb { width: 14px; height: 14px; border: 0; bo
 .modal-body { padding: 10px 24px 22px; overflow-y: auto; }
 .modal-body > p { color: var(--dim); margin: 0 0 16px; }
 .modal-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 0 24px 22px; }
+
+/* ── Profile ───────────────────────────────────────────── */
+
+.modal.profile { width: min(440px, 100%); }
+.profile-top { display: flex; align-items: center; gap: 16px; margin-top: 4px; }
+.profile-top .avatar { width: 72px; height: 72px; font-size: 24px; }
+.profile-top > div { min-width: 0; }
+.profile-top b { display: block; font: 600 22px/1.2 var(--display); font-stretch: var(--display-stretch); letter-spacing: var(--display-track); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.profile-top span { color: var(--faint); font-size: 12.5px; }
+.profile-text { margin: 14px 0 0; color: var(--dim); overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+.modal.profile .section { margin-top: 20px; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border-radius: var(--r-s); background: var(--panel); box-shadow: inset 0 0 0 1px var(--line); font-size: 12.5px; }
+.chips .none { color: var(--faint); font-size: 12.5px; }
+.badge-list { display: grid; gap: 10px; }
+.badge-list > div { display: flex; align-items: center; gap: 12px; }
+.badge-list img { width: 30px; height: 30px; flex: none; }
+.badge-list b { display: block; font-weight: 600; }
+.badge-list small { color: var(--faint); font-size: 12px; }
+.facts { display: grid; gap: 7px; font-size: 12.5px; }
+.facts > div { display: flex; justify-content: space-between; gap: 16px; }
+.facts span { color: var(--faint); flex: none; }
+.facts b { font-weight: 500; min-width: 0; overflow-wrap: anywhere; text-align: right; user-select: text; -webkit-user-select: text; }
+.facts .mono { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 12px; }
 
 /* ── Settings ──────────────────────────────────────────── */
 

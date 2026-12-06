@@ -1,4 +1,5 @@
 import { createMock } from "./mock.js";
+import { BADGES, badgeUrl } from "./badges.js";
 import { configureSounds, play } from "./sounds.js";
 import { ACCENTS, DEFAULT_APPEARANCE, SCALES, accentOf, applyAppearance, applyCachedAppearance, customAccent, normalizeAppearance } from "./theme.js";
 import {
@@ -84,6 +85,97 @@ const state = {
 const $ = (id) => document.getElementById(id);
 const icon = (name, cls = "") => `<svg class="ic ${cls}"><use href="#i-${name}"/></svg>`;
 const avatar = (name) => `<span class="avatar" style="--h:${hue(name)}">${esc(initials(name))}</span>`;
+
+// ── Pictures from the server: avatars and icons ────────────
+//
+// The engine fetches them and keeps them on disk. The interface asks for each
+// one once and then holds it as a blob for as long as it runs.
+
+/** `kind:key` → blob URL, or `null` while the picture is not there (yet). */
+const pictures = new Map();
+let pictureRedraw = 0;
+
+function picture(kind, key) {
+  const id = `${kind}:${key}`;
+  if (!pictures.has(id)) {
+    pictures.set(id, null);
+    loadPicture(kind, key);
+  }
+  return pictures.get(id);
+}
+
+async function loadPicture(kind, key) {
+  const id = `${kind}:${key}`;
+  let data = null;
+  try {
+    data = await backend.invoke("asset", { kind, key: String(key) });
+  } catch { /* shown without the picture */ }
+  const match = /^data:(image\/[a-z+.-]+);base64,([A-Za-z0-9+\/=]+)$/.exec(data ?? "");
+  if (!match) return;
+  const bytes = Uint8Array.from(atob(match[2]), (ch) => ch.charCodeAt(0));
+  const old = pictures.get(id);
+  pictures.set(id, URL.createObjectURL(new Blob([bytes], { type: match[1] })));
+  if (old) URL.revokeObjectURL(old);
+  // Several usually arrive together; draw once.
+  clearTimeout(pictureRedraw);
+  pictureRedraw = setTimeout(redrawPeople, 80);
+}
+
+/** Everything that shows avatars or icons, drawn again. */
+function redrawPeople() {
+  if (!state.snap) return;
+  drawServerName();
+  renderTree();
+  renderStage();
+  renderSelf();
+}
+
+/** A person's picture if they have one, their initials otherwise. */
+function avatarOf(c) {
+  const url = c?.avatar ? picture("avatar", c.avatar) : null;
+  return url ? `<span class="avatar pic"><img src="${url}" alt="" draggable="false"></span>` : avatar(c?.name ?? "?");
+}
+
+const serverGroup = (id) => state.snap?.serverGroups.find((g) => g.id === id);
+const channelGroup = (id) => state.snap?.channelGroups.find((g) => g.id === id);
+
+/**
+ * The icon of a group, channel or person: a picture from the server, or a
+ * plain mark for the ones that are built into TeamSpeak's own client.
+ */
+function rankIcon(id, title) {
+  if (!id) return "";
+  if (id < 1000) return `<svg class="ic rank" style="--h:${(id * 0.6 + 20) % 360}" role="img" aria-label="${esc(title)}"><title>${esc(title)}</title><use href="#i-shield"/></svg>`;
+  const url = picture("icon", id);
+  return url ? `<img class="rank" src="${url}" alt="${esc(title)}" title="${esc(title)}" draggable="false">` : "";
+}
+
+/** What marks a person: the icons of their groups, their own icon, their badges. */
+function ranksOf(c) {
+  const out = [];
+  for (const id of c.serverGroupIds ?? []) {
+    const g = serverGroup(id);
+    if (g?.icon) out.push(rankIcon(g.icon, g.name));
+  }
+  const cg = channelGroup(c.channelGroup);
+  if (cg?.icon && cg.id !== state.snap.server.defaultChannelGroup) out.push(rankIcon(cg.icon, cg.name));
+  if (c.icon) out.push(rankIcon(c.icon, "Eigenes Symbol"));
+  for (const id of c.badges ?? []) {
+    if (BADGES[id]) out.push(`<img class="rank badge" src="${badgeUrl(id)}" alt="${esc(BADGES[id][0])}" title="${esc(`${BADGES[id][0]} – ${BADGES[id][1]}`)}" draggable="false" loading="lazy">`);
+  }
+  return out.filter(Boolean).slice(0, 7).join("");
+}
+
+/** The groups that want their name shown before or after the nickname. */
+function nameTags(c, where) {
+  const groups = [...(c.serverGroupIds ?? []).map(serverGroup), channelGroup(c.channelGroup)];
+  return groups.filter((g) => g?.nameMode === where).map((g) => `<span class="tag">${esc(g.name)}</span>`).join("");
+}
+
+function drawServerName() {
+  const { server } = state.snap;
+  $("server-name").innerHTML = `${rankIcon(server.icon, "Symbol des Servers")}${esc(server.name)}`;
+}
 
 const me = () => state.snap?.clients.find((c) => c.id === state.snap.ownClientId);
 const clientById = (id) => state.snap?.clients.find((c) => c.id === id);
@@ -404,6 +496,7 @@ function onEngine({ session, event }) {
     case "chat": return onChat(event);
     case "activity": return onActivity(event);
     case "stats": return onStats(event);
+    case "asset": return void loadPicture(event.kind, event.key);
     case "error": return joinRefused(event.message) ? undefined : toast(humanizeError(event.message).text, "error");
   }
 }
@@ -460,7 +553,7 @@ function onSnapshot(snap) {
   const alive = new Set(snap.clients.map((c) => c.id));
   for (const id of state.talking) if (!alive.has(id)) state.talking.delete(id);
 
-  $("server-name").textContent = snap.server.name;
+  drawServerName();
   const people = snap.clients.filter((c) => !c.isQuery).length;
   $("server-meta").textContent = `${people} von ${snap.server.maxClients} online`;
   $("tb-server").innerHTML = `<b>${esc(snap.server.name)}</b>`;
@@ -544,6 +637,7 @@ function renderTree() {
         title="${esc(ch.topic ?? ch.name)}" ${current ? 'aria-current="true"' : ""}>
         ${icon(ch.hasPassword ? "lock" : "channel")}
         <span class="name">${esc(ch.name)}</span>
+        ${ch.icon ? `<span class="ranks">${rankIcon(ch.icon, "Symbol des Channels")}</span>` : ""}
         <span class="count">${count}</span>
         ${full ? "" : `<span class="join">Beitreten</span>`}
       </button>`);
@@ -555,8 +649,9 @@ function renderTree() {
       if (state.talking.has(c.id)) classes.push("talking");
       html.push(`
         <button class="${classes.join(" ")}" style="--depth:${needle ? 0 : ch.depth}" data-action="client" data-client="${c.id}">
-          ${avatar(c.name)}
-          <span class="name">${esc(c.name)}</span>
+          ${avatarOf(c)}
+          <span class="name">${nameTags(c, "before")}${esc(c.name)}${nameTags(c, "after")}</span>
+          <span class="ranks">${ranksOf(c)}</span>
           <span class="badges">${clientBadges(c)}</span>
         </button>`);
     }
@@ -612,7 +707,9 @@ function renderStage() {
     if (c.outputMuted) classes.push("deaf");
     if (c.volume === 0) classes.push("quiet");
     if (own) classes.push("own");
-    const signature = [c.name, classes.join(" "), text, subClass, subIcon].join("\u0001");
+    const face = avatarOf(c);
+    const ranks = ranksOf(c);
+    const signature = [c.name, classes.join(" "), text, subClass, subIcon, face, ranks].join("\u0001");
 
     let el = existing.get(c.id);
     existing.delete(c.id);
@@ -624,7 +721,7 @@ function renderStage() {
     if (el.dataset.signature !== signature) {
       el.dataset.signature = signature;
       el.className = classes.join(" ");
-      el.innerHTML = `${avatar(c.name)}<span class="name">${esc(c.name)}</span><span class="sub ${subClass}">${subIcon}${esc(text)}</span>`;
+      el.innerHTML = `${face}<span class="name">${esc(c.name)}</span><span class="sub ${subClass}">${subIcon}<span class="sub-text">${esc(text)}</span>${ranks ? `<span class="ranks">${ranks}</span>` : ""}</span>`;
     }
     el.classList.toggle("talking", state.talking.has(c.id));
     const anchor = previous ? previous.nextElementSibling : tiles.firstElementChild;
@@ -713,7 +810,7 @@ function renderSelf() {
   el.classList.toggle("talking", state.talking.has(state.snap?.ownClientId));
   el.innerHTML = `
     <div class="self-row">
-      ${avatar(name)}
+      ${own ? avatarOf(own) : avatar(name)}
       <button class="self-id" data-action="rename" title="Nickname ändern">
         <b>${esc(name)}</b><span>${selfStatus()}</span>
       </button>
@@ -1137,7 +1234,8 @@ function openClientMenu(clientId, anchor, at) {
   const percent = Math.round(c.volume * 100);
   $("menu-root").innerHTML = `
     <div class="menu" role="menu" data-client-menu="${c.id}">
-      <div class="menu-head">${avatar(c.name)}<div><b>${esc(c.name)}</b><span>${esc(own ? "Das bist du" : c.serverGroups.join(", ") || channelById(c.channel)?.name || "")}</span></div></div>
+      <div class="menu-head">${avatarOf(c)}<div><b>${esc(c.name)}</b><span>${esc(own ? "Das bist du" : c.serverGroups.join(", ") || channelById(c.channel)?.name || "")}</span></div></div>
+      <button class="menu-item" role="menuitem" data-action="menu-profile">${icon("user")} Profil ansehen</button>
       ${own ? `
         <button class="menu-item" role="menuitem" data-action="rename">${icon("enter")} Nickname ändern</button>
         <button class="menu-item" role="menuitem" data-action="toggle-away">${icon("moon")} ${c.away != null ? "Wieder da" : "Als abwesend markieren"}</button>` : `
@@ -1167,6 +1265,46 @@ function openChannelMenu(channelId, anchor, at) {
       ${remembered ? `<button class="menu-item" role="menuitem" data-action="menu-forget-password" data-id="${ch.id}">${icon("lock")} Gespeichertes Passwort vergessen</button>` : ""}
     </div>`;
   placeMenu(anchor, at);
+}
+
+// ── Profile: who somebody is ───────────────────────────────
+
+function openProfile(clientId) {
+  closeMenu();
+  const c = clientById(clientId);
+  if (!c) return;
+  closeModal();
+  const own = c.id === state.snap.ownClientId;
+  const chip = (g) => `<span class="chip">${rankIcon(g.icon, g.name)}${esc(g.name)}</span>`;
+  const groups = (c.serverGroupIds ?? []).map(serverGroup).filter(Boolean);
+  const cg = channelGroup(c.channelGroup);
+  const badges = (c.badges ?? []).filter((id) => BADGES[id]);
+  const channel = channelById(c.channel);
+  $("modal-root").innerHTML = `
+    <div class="scrim" data-action="modal-dismiss">
+      <div class="modal profile" role="dialog" aria-modal="true" aria-label="Profil von ${esc(c.name)}">
+        <div class="modal-head"><h3>Profil</h3><button type="button" class="icon-btn" data-action="modal-close" aria-label="Schließen">${icon("x")}</button></div>
+        <div class="modal-body">
+          <div class="profile-top">
+            ${avatarOf(c)}
+            <div><b>${esc(c.name)}</b><span>${esc(own ? "Das bist du" : channel ? `In ${channel.name}` : "")}</span></div>
+          </div>
+          ${c.description ? `<p class="profile-text">${esc(c.description)}</p>` : ""}
+          <div class="section">Ränge</div>
+          <div class="chips">${groups.map(chip).join("") || `<span class="none">Keine</span>`}</div>
+          ${cg ? `<div class="section">In diesem Channel</div><div class="chips">${chip(cg)}</div>` : ""}
+          ${badges.length ? `
+          <div class="section">Abzeichen</div>
+          <div class="badge-list">${badges.map((id) => `<div><img src="${badgeUrl(id)}" alt="" draggable="false"><span><b>${esc(BADGES[id][0])}</b><small>${esc(BADGES[id][1])}</small></span></div>`).join("")}</div>` : ""}
+          <div class="section">Kennung</div>
+          <div class="facts">
+            ${c.country ? `<div><span>Land</span><b>${esc(c.country)}</b></div>` : ""}
+            <div><span>Eindeutige ID</span><b class="mono">${esc(c.uid || "unbekannt")}</b></div>
+            <div><span>Datenbank-ID</span><b class="mono">${c.dbId ?? "–"}</b></div>
+          </div>
+        </div>
+      </div>
+    </div>`;
 }
 
 // ── Modals ─────────────────────────────────────────────────
@@ -2192,6 +2330,7 @@ const actions = {
     renderConnect();
     toast("Alles klar. Du findest das jederzeit unter Einstellungen → Identität.");
   },
+  "menu-profile": () => openProfile(menuClient()),
   "menu-message": () => {
     const c = clientById(menuClient());
     closeMenu();

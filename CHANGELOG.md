@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.7.0
+
+- Neu: Avatare. Wer auf dem Server ein Profilbild hat, erscheint damit im Channel-Baum, auf den Kacheln
+  und im Kontextmenü
+- Neu: Ränge und Abzeichen. Neben jedem Namen stehen die Icons der Server- und Channel-Gruppen, das
+  eigene Icon und bis zu drei TeamSpeak-Abzeichen; Gruppen, die ihren Namen vor oder hinter den
+  Nickname setzen, tun das auch hier
+- Neu: „Profil ansehen“ im Kontextmenü einer Person: Avatar, Beschreibung, alle Ränge, Abzeichen
+  mit Erklärung, Land, Kennung und Datenbank-ID
+- Server- und Channel-Icons werden angezeigt
+- Die Bilder holt Nachhall über die Dateiübertragung des Servers und legt sie lokal ab, damit sie beim
+  nächsten Mal sofort da sind. Angenommen werden nur PNG, JPEG, GIF und WebP bis zu einer festen Größe.
+  Die Bilder der Abzeichen kommen von TeamSpeaks eigenem Server (badges-content.teamspeak.com)
+
 ## 0.6.0
 
 - Die Lautstärke, die du für jemanden einstellst, bleibt: Nachhall merkt sie sich je Person, auch nach

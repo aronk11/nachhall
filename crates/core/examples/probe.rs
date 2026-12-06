@@ -20,6 +20,7 @@ fn main() {
 		channel: None,
 		channel_password: None,
 		identity_path: std::env::temp_dir().join("nachhall-probe-identity.json"),
+		cache_dir: None,
 		input_device: None,
 		output_device: None,
 	};

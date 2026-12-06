@@ -39,6 +39,8 @@ bekommt das Update beim Schließen installiert. Von Hand: „Nach Updates suchen
 - Lautstärke pro Person, für sich stummschalten; Nachhall merkt sich das je Person, auf jedem Server
 - „Hör dich selbst“: das eigene Mikrofon so abhören, wie es bei den anderen ankommt
 - Symbol neben der Uhr: Fenster schließen und verbunden bleiben, stummschalten und beenden per Rechtsklick
+- Avatare, Server-, Channel- und Gruppen-Icons, Ränge und TeamSpeak-Abzeichen neben den Namen;
+  „Profil ansehen“ zeigt alles zu einer Person auf einen Blick
 - Chat: Channel, Server, privat, Anstupsen; klickbare Links, ts3server://-Links verbinden direkt
 - „Einladen“ kopiert einen ts3server://-Link in deinen Channel
 - Hinweistöne (Kommen, Gehen, Anstupser, Nachricht, Stummschalten), Taskleiste blinkt bei Anstupsern
@@ -116,9 +118,10 @@ Das TeamSpeak-Protokoll selbst kommt von [tsclientlib](https://github.com/ReSpea
 
 ## Was geprüft ist
 
-- 35 automatische Tests: Channel-Reihenfolge, Spacer, Resampler, Sprach-Gate, Tastenkürzel,
+- 39 automatische Tests: Channel-Reihenfolge, Spacer, Resampler, Sprach-Gate, Tastenkürzel,
   Opus hin und zurück durch den Mixer, Lautstärken, Identität, TeamSpeak-Identitäten lesen, Einstellungen,
-  Position des Overlays und Vollbild-Erkennung, Mikrofon-Abhören, Tray-Symbol
+  Position des Overlays und Vollbild-Erkennung, Mikrofon-Abhören, Tray-Symbol, Bilder vom Server
+  (Dateinamen, Bildformate, Warteschlange), Abzeichen
 - Der Fehlerpfad „Server nicht erreichbar“ und „kein Audiogerät“ lief real durch
 - Die Oberfläche wurde mit dem Schein-Server im Browser durchgeklickt
 
@@ -129,6 +132,8 @@ Der erste Start gegen deinen Server ist also der eigentliche Test. macOS ist ung
 Das Overlay (seit 0.5.0) ist im Browser mit Beispieldaten geprüft, aber noch nicht über einem echten Spiel.
 Das Symbol neben der Uhr und „Hör dich selbst“ (seit 0.6.0) sind gebaut und getestet, aber noch nicht
 in der laufenden App ausprobiert.
+Avatare, Icons und Ränge (seit 0.7.0) sind mit dem Schein-Server geprüft; das Laden der Bilder von einem
+echten Server ist es noch nicht.
 
 ## Bekannte Lücken
 
@@ -139,7 +144,8 @@ in der laufenden App ausprobiert.
 - Läuft ein Spiel mit Administratorrechten, sieht Nachhall dessen Tastendrücke nicht (das verhindert
   Windows); Tastenkürzel gehen dort nur, wenn auch Nachhall als Administrator läuft
 - Hinweistöne kommen über das Standard-Ausgabegerät des Systems, nicht über das in Nachhall gewählte
-- Keine Avatare, Server-Icons, Dateiübertragung, Whisper, Channel-Verwaltung
+- Kein eigener Avatar hochladbar, kein Dateibrowser, kein Whisper, keine Channel-Verwaltung
+- Die Bilder der Abzeichen lädt Nachhall von TeamSpeaks Server; ohne Internet bleiben sie leer
 - Nachhall registriert sich nicht als Standardprogramm für ts3server://-Links im Browser
 - Rahmenloses Fenster: falls dein Fenstermanager damit Probleme hat, `NACHHALL_NATIVE_FRAME=1` setzen
 
